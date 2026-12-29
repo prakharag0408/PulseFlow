@@ -1,4 +1,5 @@
 import { SymbolInfo } from '../types/market';
+import { getNextExpiryLabel } from '../utils/expiry';
 
 export const SYMBOLS: SymbolInfo[] = [
   {
@@ -253,5 +254,9 @@ export const PRIMARY_TABS = ['NIFTY', 'SENSEX', 'BANKNIFTY', 'FINNIFTY', 'MIDCPN
 
 export function findSymbol(code: string): SymbolInfo {
   const upper = code.toUpperCase();
-  return SYMBOLS.find((s) => s.symbol === upper) || SYMBOLS[0];
+  const base = SYMBOLS.find((s) => s.symbol === upper) || SYMBOLS[0];
+  return {
+    ...base,
+    expiryLabel: getNextExpiryLabel(base.symbol, base.exchange),
+  };
 }

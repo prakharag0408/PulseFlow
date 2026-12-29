@@ -34,7 +34,7 @@ export class NseClient {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 9000);
     try {
       const res = await fetch(`${BASE_URL}/option-chain`, {
         method: 'GET',
@@ -73,7 +73,7 @@ export class NseClient {
 
     await this.ensureSession();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
       const res = await fetch(`${BASE_URL}${path}`, {
         headers: {

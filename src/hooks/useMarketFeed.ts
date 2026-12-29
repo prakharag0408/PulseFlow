@@ -13,6 +13,7 @@ import { findSymbol } from '../data/symbols';
 import { generateSnapshot, tickSnapshot } from '../utils/analytics';
 import { playAlertBeep } from '../utils/sound';
 import { getMarketSessionStatus } from '../utils/marketHours';
+import { getNextExpiryLabel, pickActiveExpiryFromList } from '../utils/expiry';
 
 const nowIST = () =>
   new Date().toLocaleTimeString('en-IN', {
@@ -167,10 +168,13 @@ export function useMarketFeed(
 
     const realSpot = Number(ocData?.spot || chartRes?.spot || info.basePrice);
     const realPrevClose = Number(chartRes?.prevClose || realSpot);
+    const activeExpiry = ocData?.expiry
+      ? pickActiveExpiryFromList([ocData.expiry], info.symbol, info.exchange)
+      : getNextExpiryLabel(info.symbol, info.exchange);
     const anchoredInfo = {
       ...info,
       basePrice: realSpot,
-      expiryLabel: ocData?.expiry || info.expiryLabel,
+      expiryLabel: activeExpiry,
     };
 
     const session = getMarketSessionStatus(info.exchange);

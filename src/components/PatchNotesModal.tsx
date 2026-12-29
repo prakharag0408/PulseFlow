@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.3.5',
+    date: '29 Dec 2026',
+    highlights: [
+      'FIXED: Replaced hardcoded "Tue 15 Dec" expiry with real IST dynamic expiry tracking',
+      'Separate schedules per exchange: NIFTY weekly Tuesday, SENSEX weekly Thursday, BANKNIFTY/FINNIFTY/MIDCPNIFTY/Stocks monthly last Tuesday',
+      'Auto-rollover rule: shows TODAY on expiry day while market is open (< 15:30 IST), and automatically rolls to NEXT expiry after market close (>= 15:30 IST)',
+    ],
+  },
+  {
     version: '1.3.4',
     date: '29 Dec 2026',
     highlights: [
