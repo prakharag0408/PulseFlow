@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.3.4',
+    date: '29 Dec 2026',
+    highlights: [
+      'FIXED: Update helper now cleanly stops all Electron background processes before running silent install (/S)',
+      'Guaranteed automatic relaunch of the updated PulseFlow.exe after install completes (with log at %TEMP%\\pulseflow-update.log)',
+    ],
+  },
+  {
     version: '1.3.3',
     date: '29 Dec 2026',
     highlights: [

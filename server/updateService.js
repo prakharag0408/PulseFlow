@@ -140,22 +140,37 @@ export async function fetchManifestForDevice(currentVersion) {
 }
 
 function launchSilentInstallAndRelaunch(installerPath) {
-  // Spawn a detached PowerShell helper that:
-  // 1) waits for current PulseFlow.exe to exit
-  // 2) runs the NSIS installer silently (/S)
-  // 3) automatically relaunches the newly installed PulseFlow.exe
-  const psScript = [
-    `Start-Sleep -Seconds 2`,
-    `Start-Process -FilePath '${installerPath.replace(/'/g, "''")}' -ArgumentList '/S' -Wait`,
-    `$appExe = Join-Path $env:LOCALAPPDATA 'Programs\\PulseFlow\\PulseFlow.exe'`,
-    `if (Test-Path $appExe) { Start-Process -FilePath $appExe }`,
-  ].join('; ');
+  // Use a detached .cmd script (much more reliable than inline PowerShell on Windows):
+  // 1) wait for current app response to flush
+  // 2) force-stop all PulseFlow Chromium helper processes so app.asar is never locked
+  // 3) run the NSIS installer silently (/S) synchronously until complete
+  // 4) relaunch the freshly updated PulseFlow.exe automatically
+  const logPath = path.join(os.tmpdir(), 'pulseflow-update.log');
+  const scriptPath = path.join(os.tmpdir(), 'pulseflow-update-helper.cmd');
+  const safeInstaller = installerPath.replace(/"/g, '');
+  const lines = [
+    '@echo off',
+    `echo [%DATE% %TIME%] Waiting for PulseFlow to close... > "${logPath}"`,
+    'timeout /t 2 /nobreak > nul',
+    'taskkill /F /IM PulseFlow.exe /T > nul 2>&1',
+    'timeout /t 2 /nobreak > nul',
+    `echo [%DATE% %TIME%] Installing "${safeInstaller}" silently... >> "${logPath}"`,
+    `start /wait "" "${safeInstaller}" /S`,
+    `echo [%DATE% %TIME%] Installer exit code: %ERRORLEVEL% >> "${logPath}"`,
+    'timeout /t 2 /nobreak > nul',
+    'if exist "%LOCALAPPDATA%\\Programs\\PulseFlow\\PulseFlow.exe" (',
+    `  echo [%DATE% %TIME%] Relaunching PulseFlow... >> "${logPath}"`,
+    '  start "" "%LOCALAPPDATA%\\Programs\\PulseFlow\\PulseFlow.exe"',
+    ')',
+    `del /f /q "${scriptPath}" > nul 2>&1`,
+  ];
+  fs.writeFileSync(scriptPath, lines.join('\r\n'), 'utf8');
 
-  spawn(
-    'powershell.exe',
-    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-    { detached: true, stdio: 'ignore' }
-  ).unref();
+  spawn('cmd.exe', ['/c', scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  }).unref();
 }
 
 export async function downloadAndInstallUpdate(currentVersion) {
