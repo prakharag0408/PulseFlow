@@ -1,22 +1,37 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, dialog } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
 let mainWindow = null;
 let serverRef = null;
+let wssRef = null;
+let dhanRef = null;
 const PORT = 18787;
 
 async function startBackend() {
   const serverPath = path.join(__dirname, '..', 'server', 'index.js');
   const mod = await import(pathToFileURL(serverPath).href);
   if (mod && typeof mod.startBridgeServer === 'function') {
-    const started = await mod.startBridgeServer(PORT);
+    const started = await mod.startBridgeServer(PORT, () => {
+      setTimeout(() => app.quit(), 400);
+    });
     serverRef = started.server;
+    wssRef = started.wss;
+    dhanRef = started.dhanClient;
   }
 }
 
 async function createWindow() {
-  await startBackend();
+  try {
+    await startBackend();
+  } catch (err) {
+    dialog.showErrorBox(
+      'PulseFlow Startup Error',
+      `Could not start the local backend server on port ${PORT}.\n\n${err instanceof Error ? err.message : String(err)}`
+    );
+    app.quit();
+    return;
+  }
 
   mainWindow = new BrowserWindow({
     width: 1460,
@@ -30,6 +45,7 @@ async function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
     },
   });
 
@@ -37,9 +53,16 @@ async function createWindow() {
     mainWindow.show();
   });
 
-  // Open external links (like TradingView full window) in default browser
+  // Restrict external links strictly to http/https
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        shell.openExternal(url);
+      }
+    } catch {
+      // ignore invalid URLs
+    }
     return { action: 'deny' };
   });
 
@@ -66,13 +89,9 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (serverRef) {
-      try {
-        serverRef.close();
-      } catch {
-        // ignore
-      }
-    }
+    try { dhanRef?.stop?.(); } catch { /* ignore */ }
+    try { wssRef?.close?.(); } catch { /* ignore */ }
+    try { serverRef?.close?.(); } catch { /* ignore */ }
     if (process.platform !== 'darwin') app.quit();
   });
 }

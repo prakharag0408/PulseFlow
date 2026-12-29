@@ -34,7 +34,7 @@ export default function App() {
   const [showChain, setShowChain] = useState(true);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.0');
+  const [appVersion, setAppVersion] = useState('1.4.0');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update
@@ -43,7 +43,7 @@ export default function App() {
       try {
         const res = await fetch('/api/updates/check');
         const data = await res.json();
-        const curr = String(data?.currentVersion || '1.2.0');
+        const curr = String(data?.currentVersion || '1.4.0');
         setAppVersion(curr);
         const lastSeen = localStorage.getItem('pulseflow-last-seen-version');
         if (!lastSeen || lastSeen !== curr) {

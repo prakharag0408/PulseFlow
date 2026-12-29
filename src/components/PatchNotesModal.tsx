@@ -9,6 +9,17 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.4.0',
+    date: '29 Dec 2026',
+    highlights: [
+      'Security audit complete: strict CORS allowlist, HTTPS-only updater with SHA-256 verification, command-injection fix (env var), safe Electron sandbox & URL scheme guard',
+      'Credentials moved out of source tree into %APPDATA%\\PulseFlow\\dhan-creds.json (excluded from build)',
+      'Real math: Max Pain, PCR & Total OI now calculated across the FULL expiry chain; real Black-Scholes Greeks replace hardcoded constants',
+      'Strict live-mode isolation: zero random softTick noise in live feeds, AbortController cancels stale switches, 2026–2027 NSE/BSE holiday calendar & IST expiry parsing',
+      'Added automated node:test suite covering quant math, normalizers, semver, and validation',
+    ],
+  },
+  {
     version: '1.3.5',
     date: '29 Dec 2026',
     highlights: [

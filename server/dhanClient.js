@@ -8,13 +8,23 @@
  */
 
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 const DHAN_BASE = 'https://api.dhan.co/v2';
-const CREDS_FILE = path.resolve(__dirname, '.dhan-local.json');
+
+// Never store credentials inside the app source tree / build package
+function getCredsFilePath() {
+  const appData = process.env.APPDATA || process.env.HOME || os.tmpdir();
+  const dir = path.join(appData, 'PulseFlow');
+  try {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return path.join(os.tmpdir(), 'pulseflow-dhan-local.json');
+  }
+  return path.join(dir, 'dhan-creds.json');
+}
+const CREDS_FILE = getCredsFilePath();
 
 export const DHAN_SECURITY_MAP = {
   NIFTY: { scrip: 13, seg: 'IDX_I' },
@@ -123,6 +133,16 @@ export class DhanClient {
       this.autoRenewTimer = setInterval(() => {
         void this.renewToken();
       }, 10 * 60 * 60 * 1000);
+      if (typeof this.autoRenewTimer.unref === 'function') {
+        this.autoRenewTimer.unref();
+      }
+    }
+  }
+
+  stop() {
+    if (this.autoRenewTimer) {
+      clearInterval(this.autoRenewTimer);
+      this.autoRenewTimer = null;
     }
   }
 

@@ -1,9 +1,10 @@
 /**
- * NSE India Live Client with session cookie handling and graceful caching.
- * Used by both the Express backend bridge and the standalone NSE MCP server.
+ * NSE India Live Client with bounded caching, session cookie handling,
+ * and single automatic retry after 401/403 cookie refresh.
  */
 
 const BASE_URL = 'https://www.nseindia.com';
+const MAX_CACHE_ENTRIES = 80;
 const DEFAULT_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -27,6 +28,18 @@ export class NseClient {
     this.cache = new Map();
   }
 
+  pruneCache() {
+    const now = Date.now();
+    for (const [k, v] of this.cache) {
+      if (now - v.ts > 60_000) this.cache.delete(k);
+    }
+    while (this.cache.size > MAX_CACHE_ENTRIES) {
+      const firstKey = this.cache.keys().next().value;
+      if (firstKey === undefined) break;
+      this.cache.delete(firstKey);
+    }
+  }
+
   async ensureSession(force = false) {
     const now = Date.now();
     if (!force && this.cookie && now - this.cookieTs < 4 * 60 * 1000) {
@@ -46,9 +59,8 @@ export class NseClient {
         signal: controller.signal,
       });
 
-      const rawSetCookie = res.headers.getSetCookie
-        ? res.headers.getSetCookie()
-        : (res.headers.get('set-cookie') || '').split(',');
+      const rawSetCookie =
+        typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
 
       const pairs = rawSetCookie
         .map((c) => c.split(';')[0]?.trim())
@@ -64,7 +76,7 @@ export class NseClient {
     }
   }
 
-  async fetchJson(path, cacheKey, ttlMs = 4000) {
+  async fetchJson(path, cacheKey, ttlMs = 4000, retried = false) {
     const now = Date.now();
     const cached = this.cache.get(cacheKey);
     if (cached && now - cached.ts < ttlMs) {
@@ -83,10 +95,9 @@ export class NseClient {
         signal: controller.signal,
       });
 
-      if (res.status === 401 || res.status === 403) {
-        // Refresh session once on auth failure
+      if ((res.status === 401 || res.status === 403) && !retried) {
         await this.ensureSession(true);
-        throw new Error(`NSE returned HTTP ${res.status} (session blocked or market protection active)`);
+        return this.fetchJson(path, cacheKey, ttlMs, true);
       }
 
       if (!res.ok) {
@@ -95,6 +106,7 @@ export class NseClient {
 
       const data = await res.json();
       this.cache.set(cacheKey, { data, ts: now });
+      this.pruneCache();
       return { data, cached: false };
     } finally {
       clearTimeout(timer);

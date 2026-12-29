@@ -56,6 +56,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingPct, setUpdatingPct] = useState<number | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const pollerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollerRef.current != null) window.clearInterval(pollerRef.current);
+    };
+  }, []);
 
   const checkUpdates = async (manual = false) => {
     setCheckingUpdate(true);
@@ -338,24 +345,28 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             onClick={async () => {
               if (updateInfo?.updateAvailable) {
                 setUpdatingPct(1);
-                const poller = setInterval(async () => {
+                if (pollerRef.current != null) window.clearInterval(pollerRef.current);
+                pollerRef.current = window.setInterval(async () => {
                   try {
                     const pr = await fetch('/api/updates/progress');
                     const pd = await pr.json();
                     if (typeof pd?.progress === 'number') setUpdatingPct(pd.progress);
                     if (pd?.status === 'error') {
-                      clearInterval(poller);
+                      if (pollerRef.current != null) window.clearInterval(pollerRef.current);
+                      pollerRef.current = null;
                       setUpdatingPct(null);
                       alert(`Update failed: ${pd.error || 'Unknown error'}`);
                     }
                   } catch {
-                    clearInterval(poller);
+                    if (pollerRef.current != null) window.clearInterval(pollerRef.current);
+                    pollerRef.current = null;
                   }
                 }, 400);
                 try {
                   const res = await fetch('/api/updates/install', { method: 'POST' });
                   if (!res.ok) {
-                    clearInterval(poller);
+                    if (pollerRef.current != null) window.clearInterval(pollerRef.current);
+                    pollerRef.current = null;
                     setUpdatingPct(null);
                     alert('Could not start update installer.');
                   }
@@ -391,7 +402,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.3.5'}`}
+                  : `v${updateInfo?.currentVersion || '1.4.0'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

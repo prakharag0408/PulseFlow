@@ -1,24 +1,35 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFile, spawn } from 'child_process';
+import crypto from 'crypto';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { getDeviceInfo } from './deviceInfo.js';
+import { compareSemver, isValidSemver } from './quant.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const INSTALLER_DIR = 'D:\\PulseFlow\\installer';
+const INSTALLER_DIR = process.env.PULSEFLOW_INSTALLER_DIR || 'D:\\PulseFlow\\installer';
 const DEVICES_FILE = path.join(INSTALLER_DIR, 'devices.json');
+const MAX_DEVICES = 200;
 
-export function compareSemver(a, b) {
-  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
-    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
-  }
-  return 0;
+export { compareSemver };
+
+export function sanitizeField(val, maxLen = 64) {
+  return String(val ?? '')
+    .replace(/[^a-zA-Z0-9._-]/g, '')
+    .slice(0, maxLen);
+}
+
+export function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
 }
 
 export function readLocalManifest() {
@@ -35,33 +46,42 @@ export function readLocalManifest() {
 }
 
 export function findLocalInstaller(manifest) {
+  const safeVersion = isValidSemver(manifest?.version) ? manifest.version : null;
   const candidates = [
     manifest?.installerPath,
+    safeVersion ? path.join(INSTALLER_DIR, `v${safeVersion}`, `PulseFlow-Setup-v${safeVersion}.exe`) : null,
     path.join(INSTALLER_DIR, 'PulseFlow-Setup.exe'),
-    path.resolve(__dirname, '../installer/PulseFlow-Setup.exe'),
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
 export function recordDeviceCheckIn(entry) {
-  if (!entry?.deviceId) return;
+  const deviceId = sanitizeField(entry?.deviceId, 40);
+  if (!deviceId) return;
   try {
     if (!fs.existsSync(INSTALLER_DIR)) return;
     let devices = {};
     if (fs.existsSync(DEVICES_FILE)) {
       devices = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8')) || {};
     }
-    devices[entry.deviceId] = {
-      deviceId: entry.deviceId,
-      hostname: entry.hostname || 'unknown',
-      appVersion: entry.appVersion || 'unknown',
-      platform: entry.platform || 'unknown',
-      arch: entry.arch || 'unknown',
+    devices[deviceId] = {
+      deviceId,
+      hostname: sanitizeField(entry.hostname, 64) || 'unknown',
+      appVersion: isValidSemver(entry.appVersion) ? entry.appVersion : 'unknown',
+      platform: sanitizeField(entry.platform, 20) || 'unknown',
+      arch: sanitizeField(entry.arch, 20) || 'unknown',
       lastSeenAt: new Date().toISOString(),
     };
+    const keys = Object.keys(devices);
+    if (keys.length > MAX_DEVICES) {
+      keys
+        .sort((a, b) => String(devices[a].lastSeenAt).localeCompare(String(devices[b].lastSeenAt)))
+        .slice(0, keys.length - MAX_DEVICES)
+        .forEach((k) => delete devices[k]);
+    }
     fs.writeFileSync(DEVICES_FILE, JSON.stringify(devices, null, 2), 'utf8');
   } catch {
-    // ignore read-only / remote client without D: drive
+    // ignore read-only / remote clients
   }
 }
 
@@ -76,9 +96,8 @@ export function listRegisteredDevices() {
   return [];
 }
 
-// Track live download state so UI can poll progress smoothly
 export const downloadState = {
-  status: 'idle', // 'idle' | 'downloading' | 'ready' | 'installing' | 'error'
+  status: 'idle',
   progress: 0,
   targetVersion: null,
   downloadedPath: null,
@@ -88,32 +107,41 @@ export const downloadState = {
 export const DEFAULT_GITHUB_FEED_URL =
   'https://github.com/prakharag0408/PulseFlow/releases/latest/download/version.json';
 
+let requestQuitCallback = () => {
+  setTimeout(() => process.exit(0), 600);
+};
+
+export function setQuitHandler(fn) {
+  if (typeof fn === 'function') requestQuitCallback = fn;
+}
+
 export async function fetchManifestForDevice(currentVersion) {
   const device = getDeviceInfo(currentVersion);
-  const feedUrl =
-    device.updateFeedUrl || process.env.UPDATE_FEED_URL || DEFAULT_GITHUB_FEED_URL;
-
-  // Register this device locally if hosted on this PC
+  const feedUrl = device.updateFeedUrl || process.env.UPDATE_FEED_URL || DEFAULT_GITHUB_FEED_URL;
   recordDeviceCheckIn(device);
 
   let manifest = null;
-  if (feedUrl) {
+  if (feedUrl && /^https:\/\//i.test(feedUrl)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const sep = feedUrl.includes('?') ? '&' : '?';
       const url = `${feedUrl}${sep}deviceId=${encodeURIComponent(device.deviceId)}&hostname=${encodeURIComponent(
         device.hostname
       )}&version=${encodeURIComponent(currentVersion)}&platform=${device.platform}&arch=${device.arch}`;
-      const r = await fetch(url, { redirect: 'follow' });
+      const r = await fetch(url, { redirect: 'follow', signal: controller.signal });
       if (r.ok) manifest = await r.json();
     } catch {
-      // Fallback gracefully to local manifest if offline or GitHub release not yet uploaded
+      // Fall back to local manifest if offline
+    } finally {
+      clearTimeout(timer);
     }
   }
   if (!manifest) {
     manifest = readLocalManifest();
   }
 
-  if (!manifest?.version) {
+  if (!manifest?.version || !isValidSemver(manifest.version)) {
     return {
       ok: true,
       device,
@@ -131,8 +159,9 @@ export async function fetchManifestForDevice(currentVersion) {
     currentVersion,
     latestVersion: manifest.version,
     updateAvailable,
-    notes: manifest.notes || '',
+    notes: String(manifest.notes || '').slice(0, 500),
     downloadUrl: manifest.downloadUrl || '',
+    sha256: typeof manifest.sha256 === 'string' ? manifest.sha256.trim().toLowerCase() : '',
     installerPath: manifest.installerPath || '',
     publishedAt: manifest.publishedAt || '',
     downloadState,
@@ -140,26 +169,20 @@ export async function fetchManifestForDevice(currentVersion) {
 }
 
 function launchSilentInstallAndRelaunch(installerPath) {
-  // Use a detached .cmd script (much more reliable than inline PowerShell on Windows):
-  // 1) wait for current app response to flush
-  // 2) force-stop all PulseFlow Chromium helper processes so app.asar is never locked
-  // 3) run the NSIS installer silently (/S) synchronously until complete
-  // 4) relaunch the freshly updated PulseFlow.exe automatically
+  // Pass installer path strictly via environment variable (no shell string interpolation injection!)
   const logPath = path.join(os.tmpdir(), 'pulseflow-update.log');
   const scriptPath = path.join(os.tmpdir(), 'pulseflow-update-helper.cmd');
-  const safeInstaller = installerPath.replace(/"/g, '');
   const lines = [
     '@echo off',
     `echo [%DATE% %TIME%] Waiting for PulseFlow to close... > "${logPath}"`,
     'timeout /t 2 /nobreak > nul',
     'taskkill /F /IM PulseFlow.exe /T > nul 2>&1',
     'timeout /t 2 /nobreak > nul',
-    `echo [%DATE% %TIME%] Installing "${safeInstaller}" silently... >> "${logPath}"`,
-    `start /wait "" "${safeInstaller}" /S`,
-    `echo [%DATE% %TIME%] Installer exit code: %ERRORLEVEL% >> "${logPath}"`,
+    `echo [%DATE% %TIME%] Installing silently... >> "${logPath}"`,
+    'start /wait "" "%PULSEFLOW_SETUP_EXE%" /S',
+    `echo [%DATE% %TIME%] Exit code: %ERRORLEVEL% >> "${logPath}"`,
     'timeout /t 2 /nobreak > nul',
     'if exist "%LOCALAPPDATA%\\Programs\\PulseFlow\\PulseFlow.exe" (',
-    `  echo [%DATE% %TIME%] Relaunching PulseFlow... >> "${logPath}"`,
     '  start "" "%LOCALAPPDATA%\\Programs\\PulseFlow\\PulseFlow.exe"',
     ')',
     `del /f /q "${scriptPath}" > nul 2>&1`,
@@ -170,55 +193,93 @@ function launchSilentInstallAndRelaunch(installerPath) {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
+    env: { ...process.env, PULSEFLOW_SETUP_EXE: installerPath },
   }).unref();
 }
 
 export async function downloadAndInstallUpdate(currentVersion) {
   const check = await fetchManifestForDevice(currentVersion);
   if (!check.ok) throw new Error('Update check failed');
+  if (!isValidSemver(check.latestVersion)) {
+    throw new Error('Invalid version string in update manifest.');
+  }
 
-  // Option A: remote HTTP/HTTPS download URL (downloads inside app, NO browser!)
-  if (check.downloadUrl && /^https?:\/\//i.test(check.downloadUrl)) {
+  // Option A: remote HTTPS download URL (NO plain HTTP allowed!)
+  if (check.downloadUrl) {
+    if (!/^https:\/\//i.test(check.downloadUrl)) {
+      throw new Error('Refusing insecure non-HTTPS update URL.');
+    }
     downloadState.status = 'downloading';
     downloadState.progress = 2;
     downloadState.targetVersion = check.latestVersion;
     downloadState.error = null;
 
     const targetPath = path.join(os.tmpdir(), `PulseFlow-Setup-v${check.latestVersion}.exe`);
-    const res = await fetch(check.downloadUrl, { redirect: 'follow' });
-    if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180_000);
 
-    const total = Number(res.headers.get('content-length') || 0);
-    const reader = res.body?.getReader();
-    const out = fs.createWriteStream(targetPath);
-    let received = 0;
+    try {
+      const res = await fetch(check.downloadUrl, { redirect: 'follow', signal: controller.signal });
+      if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
+      if (!res.body) throw new Error('Empty response body from update server.');
 
-    if (reader) {
+      const total = Number(res.headers.get('content-length') || 0);
+      const reader = res.body.getReader();
+      const out = fs.createWriteStream(targetPath);
+      let writeErr = null;
+      out.on('error', (err) => {
+        writeErr = err;
+      });
+      let received = 0;
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (writeErr) throw writeErr;
         out.write(Buffer.from(value));
         received += value.length;
         if (total > 0) {
           downloadState.progress = Math.min(99, Math.round((received / total) * 100));
         }
       }
+      await new Promise((resolve, reject) => {
+        out.end(() => (writeErr ? reject(writeErr) : resolve()));
+      });
+
+      if (received === 0 || (total > 0 && received !== total)) {
+        fs.unlinkSync(targetPath);
+        throw new Error('Incomplete installer download.');
+      }
+
+      if (check.sha256) {
+        const actualHash = await computeFileSha256(targetPath);
+        if (actualHash !== check.sha256) {
+          fs.unlinkSync(targetPath);
+          throw new Error(`SHA-256 mismatch! Expected ${check.sha256.slice(0, 12)}..., got ${actualHash.slice(0, 12)}...`);
+        }
+      }
+
+      downloadState.status = 'installing';
+      downloadState.progress = 100;
+      downloadState.downloadedPath = targetPath;
+      launchSilentInstallAndRelaunch(targetPath);
+      requestQuitCallback();
+      return { ok: true, mode: 'downloaded-silent', path: targetPath };
+    } finally {
+      clearTimeout(timer);
     }
-    await new Promise((resolve) => out.end(resolve));
-
-    downloadState.status = 'installing';
-    downloadState.progress = 100;
-    downloadState.downloadedPath = targetPath;
-
-    launchSilentInstallAndRelaunch(targetPath);
-    setTimeout(() => process.exit(0), 600);
-    return { ok: true, mode: 'downloaded-silent', path: targetPath };
   }
 
   // Option B: local installer on this PC
   const localInstaller = findLocalInstaller(check);
   if (!localInstaller) {
-    throw new Error('No downloadUrl or local installer found for this update.');
+    throw new Error('No HTTPS downloadUrl or local installer found for this update.');
+  }
+  if (check.sha256) {
+    const actualHash = await computeFileSha256(localInstaller);
+    if (actualHash !== check.sha256) {
+      throw new Error('Local installer SHA-256 checksum mismatch.');
+    }
   }
 
   downloadState.status = 'installing';
@@ -227,6 +288,6 @@ export async function downloadAndInstallUpdate(currentVersion) {
   downloadState.downloadedPath = localInstaller;
 
   launchSilentInstallAndRelaunch(localInstaller);
-  setTimeout(() => process.exit(0), 600);
+  requestQuitCallback();
   return { ok: true, mode: 'local-silent', path: localInstaller };
 }

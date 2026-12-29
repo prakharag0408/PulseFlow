@@ -1,13 +1,14 @@
 /**
  * PulseFlow Backend Bridge Server (Express + WebSocket)
- * Connects the desktop / web UI to:
- *   1. Real Live Chart & Spot Data (/api/chart)
- *   2. NSE India MCP / Live Client (/api/nse/option-chain) — normalized
- *   3. DhanHQ v2 Data API (/api/dhan/*) — normalized + Token Renew + 401 diagnostics
+ * Hardened:
+ *   - Strict CORS allowlist (no wildcard '*')
+ *   - Origin guard on all state-changing POST /api/* routes
+ *   - Input validation on symbol & feed URL
+ *   - Bounded caches & AbortController timeouts
+ *   - JSON 404 for unknown /api/* paths
  */
 
 import express from 'express';
-import cors from 'cors';
 import http from 'http';
 import { WebSocketServer } from 'ws';
 import path from 'path';
@@ -24,14 +25,19 @@ import {
   fetchManifestForDevice,
   downloadAndInstallUpdate,
   downloadState,
+  setQuitHandler,
 } from './updateService.js';
 import {
   normalizeNseOptionChain,
   normalizeDhanOptionChain,
 } from './optionChainNormalizer.js';
+import { isValidSymbol } from './quant.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const MAX_CHART_CACHE = 60;
+const ALLOWED_DEV_ORIGINS = new Set(['http://localhost:5173', 'http://127.0.0.1:5173']);
 
 const YAHOO_SYMBOL_MAP = {
   NIFTY: '^NSEI',
@@ -49,18 +55,12 @@ function toYahooTicker(symbol) {
 
 function tfToYahooParams(tf) {
   switch (tf) {
-    case '1m':
-      return { interval: '1m', range: '1d', group: 1 };
-    case '3m':
-      return { interval: '1m', range: '1d', group: 3 };
-    case '5m':
-      return { interval: '5m', range: '5d', group: 1 };
-    case '15m':
-      return { interval: '15m', range: '5d', group: 1 };
-    case '1h':
-      return { interval: '60m', range: '1mo', group: 1 };
-    default:
-      return { interval: '5m', range: '5d', group: 1 };
+    case '1m': return { interval: '1m', range: '1d', group: 1 };
+    case '3m': return { interval: '1m', range: '1d', group: 3 };
+    case '5m': return { interval: '5m', range: '5d', group: 1 };
+    case '15m': return { interval: '15m', range: '5d', group: 1 };
+    case '1h': return { interval: '60m', range: '1mo', group: 1 };
+    default: return { interval: '5m', range: '5d', group: 1 };
   }
 }
 
@@ -82,20 +82,54 @@ function aggregateCandles(candles, group) {
   return out;
 }
 
-export function createBridgeApp() {
+export function createBridgeApp(port = 8787) {
   const app = express();
-  app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: '100kb' }));
+
+  const allowedOrigins = new Set([
+    ...ALLOWED_DEV_ORIGINS,
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+  ]);
+
+  // Strict same-origin / dev-origin CORS & CSRF protection (blocks arbitrary websites!)
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      return origin && allowedOrigins.has(origin) ? res.sendStatus(204) : res.sendStatus(403);
+    }
+    if (req.method === 'POST' && origin && !allowedOrigins.has(origin)) {
+      return res.status(403).json({ ok: false, error: 'Cross-origin POST blocked.' });
+    }
+    next();
+  });
 
   let activeSource = 'nse-mcp';
   const chartCache = new Map();
 
+  const pruneChartCache = () => {
+    const now = Date.now();
+    for (const [k, v] of chartCache) {
+      if (now - v.ts > 60_000) chartCache.delete(k);
+    }
+    while (chartCache.size > MAX_CHART_CACHE) {
+      const oldest = chartCache.keys().next().value;
+      if (oldest === undefined) break;
+      chartCache.delete(oldest);
+    }
+  };
+
   const pkgPath = path.resolve(__dirname, '../package.json');
   const getCurrentVersion = () => {
     try {
-      return JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.0.0';
+      return JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || '1.4.0';
     } catch {
-      return '1.0.0';
+      return '1.4.0';
     }
   };
 
@@ -104,11 +138,14 @@ export function createBridgeApp() {
   });
 
   app.post('/api/device/feed', (req, res) => {
-    const saved = saveDeviceFeedUrl(req.body?.updateFeedUrl || '');
+    const rawUrl = String(req.body?.updateFeedUrl || '').trim();
+    if (rawUrl && !/^https:\/\//i.test(rawUrl)) {
+      return res.status(400).json({ ok: false, error: 'Update feed URL must start with https://' });
+    }
+    const saved = saveDeviceFeedUrl(rawUrl);
     res.json({ ok: true, updateFeedUrl: saved, device: getDeviceInfo(getCurrentVersion()) });
   });
 
-  // Multi-device update manifest server (other PCs point to this URL or a GitHub/HTTPS host)
   app.get('/api/updates/manifest', (req, res) => {
     if (req.query.deviceId) {
       recordDeviceCheckIn({
@@ -120,25 +157,14 @@ export function createBridgeApp() {
       });
     }
     const manifest = readLocalManifest();
-    if (!manifest) {
-      return res.status(404).json({ ok: false, error: 'No published manifest found.' });
-    }
-    const host = req.get('host');
-    const protocol = req.protocol || 'http';
-    const computedDownloadUrl = manifest.downloadUrl || `${protocol}://${host}/api/updates/download`;
-    res.json({
-      ...manifest,
-      downloadUrl: computedDownloadUrl,
-    });
+    if (!manifest) return res.status(404).json({ ok: false, error: 'No manifest found.' });
+    res.json(manifest);
   });
 
-  // Stream latest PulseFlow-Setup.exe directly over HTTP to any requesting device
   app.get('/api/updates/download', (_req, res) => {
     const manifest = readLocalManifest();
     const file = findLocalInstaller(manifest);
-    if (!file) {
-      return res.status(404).send('Installer file not found.');
-    }
+    if (!file) return res.status(404).send('Installer not found.');
     const stat = fs.statSync(file);
     res.setHeader('Content-Type', 'application/octet-stream');
     res.setHeader('Content-Length', stat.size);
@@ -146,15 +172,13 @@ export function createBridgeApp() {
     fs.createReadStream(file).pipe(res);
   });
 
-  // Fleet view for Antigravity: every device that has checked in
   app.get('/api/updates/devices', (_req, res) => {
     res.json({ ok: true, devices: listRegisteredDevices() });
   });
 
   app.get('/api/updates/check', async (_req, res) => {
     try {
-      const result = await fetchManifestForDevice(getCurrentVersion());
-      res.json(result);
+      res.json(await fetchManifestForDevice(getCurrentVersion()));
     } catch (err) {
       res.json({
         ok: false,
@@ -181,7 +205,10 @@ export function createBridgeApp() {
   });
 
   app.get('/api/chart', async (req, res) => {
-    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase();
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) {
+      return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    }
     const tf = String(req.query.tf || '5m');
     const ticker = toYahooTicker(symbol);
     const { interval, range, group } = tfToYahooParams(tf);
@@ -191,6 +218,8 @@ export function createBridgeApp() {
       return res.json(cached.payload);
     }
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
         ticker
@@ -201,6 +230,7 @@ export function createBridgeApp() {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
           Accept: 'application/json',
         },
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error(`Yahoo chart HTTP ${response.status}`);
 
@@ -219,9 +249,7 @@ export function createBridgeApp() {
 
       const raw = [];
       for (let i = 0; i < timestamps.length; i++) {
-        if (opens[i] == null || highs[i] == null || lows[i] == null || closes[i] == null) {
-          continue;
-        }
+        if (opens[i] == null || highs[i] == null || lows[i] == null || closes[i] == null) continue;
         raw.push({
           time: timestamps[i],
           open: Number(opens[i].toFixed(2)),
@@ -250,6 +278,7 @@ export function createBridgeApp() {
       };
 
       chartCache.set(cacheKey, { ts: Date.now(), payload });
+      pruneChartCache();
       res.json(payload);
     } catch (err) {
       res.status(502).json({
@@ -258,6 +287,8 @@ export function createBridgeApp() {
         tf,
         error: err instanceof Error ? err.message : 'Chart fetch failed',
       });
+    } finally {
+      clearTimeout(timer);
     }
   });
 
@@ -265,6 +296,7 @@ export function createBridgeApp() {
     res.json({
       ok: true,
       service: 'pulseflow-bridge',
+      version: getCurrentVersion(),
       activeSource,
       timestamp: new Date().toISOString(),
       nse: nseClient.getStatus(),
@@ -287,17 +319,14 @@ export function createBridgeApp() {
   });
 
   app.get('/api/nse/option-chain', async (req, res) => {
-    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase();
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) {
+      return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    }
     try {
       const result = await nseClient.getOptionChain(symbol);
       const normalized = normalizeNseOptionChain(result.data, 15);
-      res.json({
-        ok: Boolean(normalized),
-        source: 'nse-india-mcp',
-        symbol,
-        cached: result.cached,
-        normalized,
-      });
+      res.json({ ok: Boolean(normalized), source: 'nse-india-mcp', symbol, cached: result.cached, normalized });
     } catch (err) {
       res.status(502).json({
         ok: false,
@@ -319,28 +348,23 @@ export function createBridgeApp() {
   });
 
   app.post('/api/dhan/test', async (_req, res) => {
-    const result = await dhanClient.testConnection();
-    res.json(result);
+    res.json(await dhanClient.testConnection());
   });
 
   app.post('/api/dhan/renew', async (_req, res) => {
-    const result = await dhanClient.renewToken();
-    res.json(result);
+    res.json(await dhanClient.renewToken());
   });
 
   app.get('/api/dhan/option-chain', async (req, res) => {
-    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase();
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) {
+      return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    }
     const expiry = req.query.expiry ? String(req.query.expiry) : undefined;
     try {
       const data = await dhanClient.getOptionChain(symbol, expiry);
       const normalized = normalizeDhanOptionChain(data.raw, data.expiry, 15);
-      res.json({
-        ok: Boolean(normalized),
-        source: 'dhan-data-api',
-        symbol,
-        expiry: data.expiry,
-        normalized,
-      });
+      res.json({ ok: Boolean(normalized), source: 'dhan-data-api', symbol, expiry: data.expiry, normalized });
     } catch (err) {
       res.status(502).json({
         ok: false,
@@ -349,6 +373,11 @@ export function createBridgeApp() {
         error: err instanceof Error ? err.message : 'Dhan option chain fetch failed',
       });
     }
+  });
+
+  // Always return JSON 404 for unknown /api/* routes (never index.html 200!)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
   });
 
   const distPath = path.resolve(__dirname, '../dist');
@@ -362,8 +391,9 @@ export function createBridgeApp() {
   return app;
 }
 
-export function startBridgeServer(port = Number(process.env.PORT || 8787)) {
-  const app = createBridgeApp();
+export function startBridgeServer(port = Number(process.env.PORT || 8787), onQuit) {
+  if (onQuit) setQuitHandler(onQuit);
+  const app = createBridgeApp(port);
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
@@ -372,18 +402,19 @@ export function startBridgeServer(port = Number(process.env.PORT || 8787)) {
     const hb = setInterval(() => {
       if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'heartbeat', ts: Date.now() }));
     }, 5000);
+    hb.unref?.();
     ws.on('close', () => clearInterval(hb));
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
       console.log(`[PulseFlow Bridge] listening on http://127.0.0.1:${port}`);
-      resolve({ server, port });
+      resolve({ server, wss, port, dhanClient });
     });
   });
 }
 
-// Start directly when run via `node server/index.js`
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   void startBridgeServer();
 }

@@ -112,6 +112,8 @@ export function useMarketFeed(
 
   const alertsRef = useRef(alertsOn);
   alertsRef.current = alertsOn;
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const pushLog = useCallback((entry: Omit<EventLogEntry, 'id' | 'time'>) => {
     setLogs((prev) => [
@@ -156,14 +158,23 @@ export function useMarketFeed(
 
   // Fetch REAL live chart candles & true spot levels + merge live option chain
   const fetchLiveAll = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     const info = findSymbol(symbolCode);
     const [chartRes, ocData] = await Promise.all([
-      fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`)
+      fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+        signal: controller.signal,
+      })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
       fetchLiveOptionChain(),
     ]);
 
+    // Ignore stale out-of-order responses from earlier symbol/timeframe switches
+    if (seq !== reqSeqRef.current || controller.signal.aborted) return false;
     if (!chartRes?.ok && !ocData) return false;
 
     const realSpot = Number(ocData?.spot || chartRes?.spot || info.basePrice);
@@ -250,27 +261,31 @@ export function useMarketFeed(
       return;
     }
 
+    const pollIntervalMs = Math.max(10000, refreshSec * 2500);
     const livePoll = setInterval(() => {
       if (getMarketSessionStatus(info.exchange).isOpen) {
         void fetchLiveAll();
       }
-    }, Math.max(10000, refreshSec * 2500));
+    }, pollIntervalMs);
 
-    const softTick = setInterval(() => {
-      // Only simulate micro-ticks if user explicitly selected Replay Sim OR market is genuinely open
-      if (sourceMode !== 'sim' && !getMarketSessionStatus(info.exchange).isOpen) return;
-      setSnapshot((prev) => {
-        const next = tickSnapshot(prev);
-        if (next.regime !== prev.regime && alertsRef.current) {
-          playAlertBeep(next.biasScore > 0 ? 'bull' : next.biasScore < 0 ? 'bear' : 'neutral');
-        }
-        return next;
-      });
-    }, Math.max(2000, refreshSec * 1000));
+    // STRICT: Only run simulated random micro-ticks when the user explicitly selects Replay Sim mode.
+    // Never inject fake noise into live NSE/Dhan feeds!
+    const softTick =
+      sourceMode === 'sim'
+        ? setInterval(() => {
+            setSnapshot((prev) => {
+              const next = tickSnapshot(prev);
+              if (next.regime !== prev.regime && alertsRef.current) {
+                playAlertBeep(next.biasScore > 0 ? 'bull' : next.biasScore < 0 ? 'bear' : 'neutral');
+              }
+              return next;
+            });
+          }, Math.max(2000, refreshSec * 1000))
+        : null;
 
     return () => {
       clearInterval(livePoll);
-      clearInterval(softTick);
+      if (softTick) clearInterval(softTick);
     };
   }, [fetchLiveAll, refreshSec, symbolCode, sourceMode]);
 
@@ -320,7 +335,8 @@ export function useMarketFeed(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
       setDhanStatus(json);
       return json;
     },
@@ -329,7 +345,7 @@ export function useMarketFeed(
 
   const testDhanConnection = useCallback(async () => {
     const res = await fetch('/api/dhan/test', { method: 'POST' });
-    const json = await res.json();
+    const json = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
     setDhanStatus((prev) => ({ ...prev, lastTest: json }));
     return json;
   }, []);

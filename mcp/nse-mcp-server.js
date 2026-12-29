@@ -8,7 +8,7 @@
  *   "mcpServers": {
  *     "nse-india": {
  *       "command": "node",
- *       "args": ["C:/Users/sclar/.gemini/antigravity/scratch/dt-pulse/mcp/nse-mcp-server.js"]
+ *       "args": ["D:/PulseFlow/mcp/nse-mcp-server.js"]
  *     }
  *   }
  * }
@@ -123,7 +123,9 @@ rl.on('line', (line) => {
   if (!trimmed) return;
   try {
     const msg = JSON.parse(trimmed);
-    void handleRequest(msg);
+    handleRequest(msg).catch((err) => {
+      respondError(msg?.id ?? null, -32603, err instanceof Error ? err.message : 'Internal error');
+    });
   } catch {
     respondError(null, -32700, 'Parse error');
   }
