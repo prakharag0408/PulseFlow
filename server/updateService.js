@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { getDeviceInfo } from './deviceInfo.js';
 
@@ -139,19 +139,38 @@ export async function fetchManifestForDevice(currentVersion) {
   };
 }
 
+function launchSilentInstallAndRelaunch(installerPath) {
+  // Spawn a detached PowerShell helper that:
+  // 1) waits for current PulseFlow.exe to exit
+  // 2) runs the NSIS installer silently (/S)
+  // 3) automatically relaunches the newly installed PulseFlow.exe
+  const psScript = [
+    `Start-Sleep -Seconds 2`,
+    `Start-Process -FilePath '${installerPath.replace(/'/g, "''")}' -ArgumentList '/S' -Wait`,
+    `$appExe = Join-Path $env:LOCALAPPDATA 'Programs\\PulseFlow\\PulseFlow.exe'`,
+    `if (Test-Path $appExe) { Start-Process -FilePath $appExe }`,
+  ].join('; ');
+
+  spawn(
+    'powershell.exe',
+    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+    { detached: true, stdio: 'ignore' }
+  ).unref();
+}
+
 export async function downloadAndInstallUpdate(currentVersion) {
   const check = await fetchManifestForDevice(currentVersion);
   if (!check.ok) throw new Error('Update check failed');
 
-  // Option A: remote HTTP/HTTPS download URL (for any other computer / LAN / GitHub Release)
+  // Option A: remote HTTP/HTTPS download URL (downloads inside app, NO browser!)
   if (check.downloadUrl && /^https?:\/\//i.test(check.downloadUrl)) {
     downloadState.status = 'downloading';
-    downloadState.progress = 5;
+    downloadState.progress = 2;
     downloadState.targetVersion = check.latestVersion;
     downloadState.error = null;
 
     const targetPath = path.join(os.tmpdir(), `PulseFlow-Setup-v${check.latestVersion}.exe`);
-    const res = await fetch(check.downloadUrl);
+    const res = await fetch(check.downloadUrl, { redirect: 'follow' });
     if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
 
     const total = Number(res.headers.get('content-length') || 0);
@@ -176,13 +195,12 @@ export async function downloadAndInstallUpdate(currentVersion) {
     downloadState.progress = 100;
     downloadState.downloadedPath = targetPath;
 
-    // Launch downloaded installer silently on Windows and exit cleanly so it updates & relaunches
-    execFile(targetPath, [], { detached: true, stdio: 'ignore' }).unref();
-    setTimeout(() => process.exit(0), 700);
-    return { ok: true, mode: 'downloaded', path: targetPath };
+    launchSilentInstallAndRelaunch(targetPath);
+    setTimeout(() => process.exit(0), 600);
+    return { ok: true, mode: 'downloaded-silent', path: targetPath };
   }
 
-  // Option B: local installer on this PC (D:\PulseFlow\installer\PulseFlow-Setup*.exe)
+  // Option B: local installer on this PC
   const localInstaller = findLocalInstaller(check);
   if (!localInstaller) {
     throw new Error('No downloadUrl or local installer found for this update.');
@@ -193,7 +211,7 @@ export async function downloadAndInstallUpdate(currentVersion) {
   downloadState.targetVersion = check.latestVersion;
   downloadState.downloadedPath = localInstaller;
 
-  execFile(localInstaller, [], { detached: true, stdio: 'ignore' }).unref();
-  setTimeout(() => process.exit(0), 700);
-  return { ok: true, mode: 'local', path: localInstaller };
+  launchSilentInstallAndRelaunch(localInstaller);
+  setTimeout(() => process.exit(0), 600);
+  return { ok: true, mode: 'local-silent', path: localInstaller };
 }

@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.3.3',
+    date: '29 Dec 2026',
+    highlights: [
+      'TRUE ONE-CLICK IN-APP UPDATE: downloads installer inside PulseFlow with live progress bar (never opens browser)',
+      'Runs silent background install (/S) with zero wizard clicks and automatically relaunches PulseFlow straight into Patch Notes',
+    ],
+  },
+  {
     version: '1.3.2',
     date: '29 Dec 2026',
     highlights: [

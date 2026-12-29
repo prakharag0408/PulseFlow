@@ -11,23 +11,29 @@ Set-Location $Root
 $Pkg = Get-Content "$Root\package.json" | ConvertFrom-Json
 $Version = $Pkg.version
 $Tag = "v$Version"
-$Installer = "$Root\installer\PulseFlow-Setup-v$Version.exe"
-$Manifest = "$Root\installer\version.json"
+$VersionDir = "$Root\installer\$Tag"
+New-Item -ItemType Directory -Path $VersionDir -Force | Out-Null
+$Installer = "$VersionDir\PulseFlow-Setup-$Tag.exe"
+$Manifest = "$VersionDir\version.json"
+$RootManifest = "$Root\installer\version.json"
 
-Write-Host "==> Building PulseFlow $Tag..." -ForegroundColor Cyan
+Write-Host "==> Building PulseFlow $Tag into $VersionDir..." -ForegroundColor Cyan
 npm run build
 if ($LASTEXITCODE -ne 0) { throw "Web build failed" }
 
-npx electron-builder --win nsis --config.compression=normal --config.nsis.artifactName="PulseFlow-Setup-v$Version.exe"
+npx electron-builder --win nsis --config.compression=normal --config.directories.output="installer\$Tag" --config.nsis.artifactName="PulseFlow-Setup-$Tag.exe"
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
 
-$DownloadUrl = "https://github.com/$Repo/releases/download/$Tag/PulseFlow-Setup-v$Version.exe"
-@{
+$DownloadUrl = "https://github.com/$Repo/releases/download/$Tag/PulseFlow-Setup-$Tag.exe"
+$Json = @{
   version       = $Version
   notes         = $Notes
   downloadUrl   = $DownloadUrl
+  installerPath = $Installer
   publishedAt   = (Get-Date).ToString("o")
-} | ConvertTo-Json | Set-Content -Path $Manifest -Encoding UTF8
+} | ConvertTo-Json
+Set-Content -Path $Manifest -Value $Json -Encoding UTF8
+Set-Content -Path $RootManifest -Value $Json -Encoding UTF8
 
 Write-Host "==> Publishing $Tag to github.com/$Repo..." -ForegroundColor Cyan
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
