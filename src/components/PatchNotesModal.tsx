@@ -1,0 +1,167 @@
+import React from 'react';
+import { Sparkles, X, CheckCircle2 } from 'lucide-react';
+
+export interface ReleaseNote {
+  version: string;
+  date: string;
+  highlights: string[];
+}
+
+export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: '1.3.1',
+    date: '29 Dec 2026',
+    highlights: [
+      'Connected permanent global auto-update feed to github.com/prakharag0408/PulseFlow Releases',
+      'Every device anywhere now automatically checks GitHub Releases for new versions and downloads them over HTTPS',
+      'Gracefully falls back to local manifest if offline',
+    ],
+  },
+  {
+    version: '1.3.0',
+    date: '29 Dec 2026',
+    highlights: [
+      'Device Identity: every PulseFlow installation now gets a unique persistent Device ID, hostname & version check-in',
+      'Multi-Device Update Server: /api/updates/manifest, /api/updates/download & /api/updates/devices let every device download & install updates over HTTP',
+      'Configurable Update Feed URL per device (LAN host or remote HTTPS / GitHub Release) — no manual copying required',
+      'Live download progress tracking via /api/updates/progress before silent launch & restart',
+    ],
+  },
+  {
+    version: '1.2.3',
+    date: '29 Dec 2026',
+    highlights: [
+      'TEST UPDATE SUCCESSFUL: Detected automatically by the in-app Update button from D:\\PulseFlow\\installer\\version.json',
+      'App launched PulseFlow-Setup.exe, closed cleanly, and displayed these Patch Notes automatically after install',
+    ],
+  },
+  {
+    version: '1.2.2',
+    date: '29 Dec 2026',
+    highlights: [
+      'Removed CRUDE tab for now — replaced with MIDCPNIFTY index tab',
+      'Cleaned up price display by removing redundant ₹ symbols from header, option chain LTP, and writer cards',
+    ],
+  },
+  {
+    version: '1.2.1',
+    date: '29 Dec 2026',
+    highlights: [
+      'FIXED: Stopped fake simulated ticks after market close — NSE & BSE charts now freeze strictly at real EOD closing price after 15:30 IST',
+      'Status pill now clearly shows "frozen · EOD" when market is closed, "chain live" when open, and "replay sim" only when you manually select Replay Sim mode',
+    ],
+  },
+  {
+    version: '1.2.0',
+    date: '29 Dec 2026',
+    highlights: [
+      'Automatic "What\'s New" patch notes popup shown right after every update',
+      'Auto-close & relaunch installer flow when clicking Update in the top bar',
+      'Real IST Market Session Sync for every exchange: NSE & BSE (09:15–15:30 IST) and MCX (09:00–23:30 IST)',
+      'Header badge now updates live per active symbol with open/closed state and session hours',
+    ],
+  },
+  {
+    version: '1.1.1',
+    date: '29 Dec 2026',
+    highlights: [
+      'Removed USD→INR Crude Oil conversion; routed CRUDE directly to DhanHQ v2 MCX_COMM segment',
+      'Added honest 503 message when Dhan MCX_COMM feed is not yet connected',
+    ],
+  },
+  {
+    version: '1.1.0',
+    date: '29 Dec 2026',
+    highlights: [
+      'Added draggable internal dividers inside the chart to resize Price, OI Flow, and Volume & 15m Flow panes',
+      'Added vertical bottom resize handles for the Chart/Writers row and Option Chain window',
+      'Added collapsible Momentum Banner for maximum vertical chart space',
+      'Added in-app Update Checker button backed by /api/updates/check',
+    ],
+  },
+];
+
+interface PatchNotesModalProps {
+  open: boolean;
+  previousVersion: string | null;
+  currentVersion: string;
+  onClose: () => void;
+}
+
+export const PatchNotesModal: React.FC<PatchNotesModalProps> = ({
+  open,
+  previousVersion,
+  currentVersion,
+  onClose,
+}) => {
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-lg overflow-hidden rounded-xl border border-emerald-500/35 bg-[#10161f] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-[#1e2a3a] bg-[#0c121a] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-emerald-400" />
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                What&apos;s New in PulseFlow v{currentVersion}
+              </h3>
+              {previousVersion && previousVersion !== currentVersion && (
+                <p className="font-mono text-[10px] text-emerald-300">
+                  Updated from v{previousVersion} → v{currentVersion}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded p-1 text-slate-400 hover:bg-[#1a2534] hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="max-h-[60vh] overflow-y-auto p-4 space-y-4">
+          {RELEASE_NOTES.map((rel, idx) => (
+            <div
+              key={rel.version}
+              className={`rounded-lg border p-3 ${
+                idx === 0
+                  ? 'border-emerald-500/35 bg-emerald-500/5'
+                  : 'border-[#1e2a3a] bg-[#0b1017]'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span
+                  className={`font-mono text-xs font-bold ${
+                    idx === 0 ? 'text-emerald-300' : 'text-slate-300'
+                  }`}
+                >
+                  v{rel.version} {idx === 0 ? '· LATEST' : ''}
+                </span>
+                <span className="font-mono text-[10px] text-slate-500">{rel.date}</span>
+              </div>
+              <ul className="space-y-1.5 text-xs text-slate-300">
+                {rel.highlights.map((item) => (
+                  <li key={item} className="flex items-start gap-2 leading-snug">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400 mt-0.5" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex justify-end border-t border-[#1e2a3a] bg-[#0c121a] px-4 py-2.5">
+          <button
+            onClick={onClose}
+            className="rounded-md bg-emerald-500 px-4 py-1.5 text-xs font-bold text-[#06120e] hover:bg-emerald-400 cursor-pointer"
+          >
+            Got it
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

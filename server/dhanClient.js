@@ -1,0 +1,338 @@
+/**
+ * DhanHQ v2 Data API Client with:
+ *   - Safe JWT expiry decoding (no secret logging)
+ *   - Clear HTTP 401 diagnostics
+ *   - Official POST /v2/RenewToken (+24h extension before expiry)
+ *   - Optional auto-renew timer (every 12h while token is valid)
+ *   - Optional local persistence (only when user explicitly enables it)
+ */
+
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DHAN_BASE = 'https://api.dhan.co/v2';
+const CREDS_FILE = path.resolve(__dirname, '.dhan-local.json');
+
+export const DHAN_SECURITY_MAP = {
+  NIFTY: { scrip: 13, seg: 'IDX_I' },
+  BANKNIFTY: { scrip: 25, seg: 'IDX_I' },
+  FINNIFTY: { scrip: 27, seg: 'IDX_I' },
+  MIDCPNIFTY: { scrip: 442, seg: 'IDX_I' },
+  SENSEX: { scrip: 51, seg: 'IDX_I' },
+};
+
+function inspectJwtExpiry(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return { validFormat: false, expired: false, reason: 'Not a standard 3-part JWT token' };
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const expSec = Number(payload?.exp || 0);
+    const tokenClientId = payload?.dhanClientId || payload?.sub || null;
+    if (!expSec) {
+      return { validFormat: true, expired: false, expiresAt: null, hoursRemaining: null, tokenClientId };
+    }
+    const msRemaining = expSec * 1000 - Date.now();
+    const hoursRemaining = Number((msRemaining / (1000 * 60 * 60)).toFixed(1));
+    return {
+      validFormat: true,
+      expired: msRemaining <= 0,
+      expiresAt: new Date(expSec * 1000).toISOString(),
+      hoursRemaining,
+      tokenClientId: tokenClientId ? String(tokenClientId) : null,
+    };
+  } catch {
+    return { validFormat: false, expired: false, reason: 'Could not decode JWT payload' };
+  }
+}
+
+export class DhanClient {
+  constructor() {
+    this.clientId = process.env.DHAN_CLIENT_ID || '';
+    this.accessToken = process.env.DHAN_ACCESS_TOKEN || '';
+    this.autoRenew = false;
+    this.autoRenewTimer = null;
+    this.lastTest = null;
+    this.persistLocal = false;
+    this.loadLocal();
+  }
+
+  loadLocal() {
+    try {
+      if (fs.existsSync(CREDS_FILE)) {
+        const raw = JSON.parse(fs.readFileSync(CREDS_FILE, 'utf8'));
+        if (raw?.clientId) this.clientId = String(raw.clientId).trim();
+        if (raw?.accessToken) this.accessToken = String(raw.accessToken).trim();
+        this.autoRenew = Boolean(raw?.autoRenew);
+        this.persistLocal = true;
+        if (this.autoRenew) this.scheduleAutoRenew();
+      }
+    } catch {
+      // Ignore corrupt local file
+    }
+  }
+
+  saveLocalIfEnabled() {
+    try {
+      if (this.persistLocal && this.clientId && this.accessToken) {
+        fs.writeFileSync(
+          CREDS_FILE,
+          JSON.stringify({
+            clientId: this.clientId,
+            accessToken: this.accessToken,
+            autoRenew: this.autoRenew,
+          }),
+          'utf8'
+        );
+      } else if (!this.persistLocal && fs.existsSync(CREDS_FILE)) {
+        fs.unlinkSync(CREDS_FILE);
+      }
+    } catch {
+      // Ignore fs errors
+    }
+  }
+
+  configure({ clientId, accessToken, autoRenew, persistLocal }) {
+    if (typeof clientId === 'string') {
+      this.clientId = clientId.trim().replace(/^["']|["']$/g, '');
+    }
+    if (typeof accessToken === 'string') {
+      this.accessToken = accessToken.trim().replace(/^Bearer\s+/i, '').replace(/^["']|["']$/g, '');
+    }
+    if (typeof autoRenew === 'boolean') {
+      this.autoRenew = autoRenew;
+    }
+    if (typeof persistLocal === 'boolean') {
+      this.persistLocal = persistLocal;
+    }
+    this.saveLocalIfEnabled();
+    this.scheduleAutoRenew();
+    return this.getStatus();
+  }
+
+  scheduleAutoRenew() {
+    if (this.autoRenewTimer) {
+      clearInterval(this.autoRenewTimer);
+      this.autoRenewTimer = null;
+    }
+    if (this.autoRenew && this.isConfigured()) {
+      // Renew every 10 hours so the 24-hour Dhan token never expires while running
+      this.autoRenewTimer = setInterval(() => {
+        void this.renewToken();
+      }, 10 * 60 * 60 * 1000);
+    }
+  }
+
+  isConfigured() {
+    return Boolean(this.clientId && this.accessToken);
+  }
+
+  getHeaders() {
+    return {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'client-id': this.clientId,
+      'access-token': this.accessToken,
+    };
+  }
+
+  diagnose401(body) {
+    const info = inspectJwtExpiry(this.accessToken);
+    if (info?.validFormat === false) {
+      return `HTTP 401: Invalid JWT token format (${info.reason}). Copy the full Access Token from web.dhan.co → My Profile → DhanHQ Trading APIs.`;
+    }
+    if (info?.expired) {
+      return `HTTP 401: Access Token EXPIRED ${Math.abs(info.hoursRemaining)}h ago (${info.expiresAt}). Generate a fresh token on web.dhan.co, then enable Auto-Renew (+24h).`;
+    }
+    if (info?.tokenClientId && this.clientId && info.tokenClientId !== this.clientId) {
+      return `HTTP 401: Client ID mismatch! You entered ${this.clientId}, but this token belongs to ${info.tokenClientId}.`;
+    }
+    const apiMsg = body?.errorMessage || body?.remarks || body?.message;
+    return `HTTP 401 Unauthorized${apiMsg ? ` (${apiMsg})` : ''}. Check that (1) Data API is subscribed/active on Dhan, (2) token is fresh, and (3) Client ID matches.`;
+  }
+
+  async renewToken() {
+    if (!this.isConfigured()) {
+      return { ok: false, message: 'Missing Client ID or Access Token.' };
+    }
+    const info = inspectJwtExpiry(this.accessToken);
+    if (info?.expired) {
+      return {
+        ok: false,
+        message: 'Cannot renew an already-expired token. Generate one fresh token at web.dhan.co first; then Auto-Renew will keep extending it every 10h.',
+      };
+    }
+
+    try {
+      const res = await fetch(`${DHAN_BASE}/RenewToken`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'access-token': this.accessToken,
+          dhanClientId: this.clientId,
+        },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body?.accessToken) {
+        this.accessToken = String(body.accessToken).trim();
+        this.saveLocalIfEnabled();
+        return {
+          ok: true,
+          message: `Token renewed for another 24 hours! New expiry: ${body.expiryTime || 'updated'}.`,
+          status: this.getStatus(),
+        };
+      }
+      return {
+        ok: false,
+        message:
+          res.status === 401
+            ? this.diagnose401(body)
+            : body?.errorMessage || `RenewToken HTTP ${res.status}`,
+      };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : 'RenewToken network error' };
+    }
+  }
+
+  async testConnection() {
+    if (!this.isConfigured()) {
+      const result = {
+        ok: false,
+        message: 'Missing Dhan Client ID or Access Token.',
+        checkedAt: new Date().toISOString(),
+      };
+      this.lastTest = result;
+      return result;
+    }
+
+    const tokenInfo = inspectJwtExpiry(this.accessToken);
+    if (tokenInfo?.expired) {
+      const result = {
+        ok: false,
+        status: 401,
+        message: this.diagnose401({}),
+        checkedAt: new Date().toISOString(),
+      };
+      this.lastTest = result;
+      return result;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(`${DHAN_BASE}/optionchain/expirylist`, {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          UnderlyingScrip: DHAN_SECURITY_MAP.NIFTY.scrip,
+          UnderlyingSeg: DHAN_SECURITY_MAP.NIFTY.seg,
+        }),
+        signal: controller.signal,
+      });
+
+      const body = await res.json().catch(() => ({}));
+      const ok = res.ok && (body?.status === 'success' || Array.isArray(body?.data));
+      const result = {
+        ok,
+        status: res.status,
+        message: ok
+          ? `Connected to DhanHQ v2 (${(body?.data || []).length} NIFTY expiries live)`
+          : res.status === 401
+            ? this.diagnose401(body)
+            : body?.errorMessage || body?.remarks || `HTTP ${res.status} from DhanHQ`,
+        expiries: ok ? body?.data || [] : [],
+        checkedAt: new Date().toISOString(),
+      };
+      this.lastTest = result;
+      return result;
+    } catch (err) {
+      const result = {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Network error reaching DhanHQ v2',
+        checkedAt: new Date().toISOString(),
+      };
+      this.lastTest = result;
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async getOptionChain(symbol = 'NIFTY', expiry) {
+    if (!this.isConfigured()) {
+      throw new Error('Dhan Data API is not configured.');
+    }
+
+    const mapping = DHAN_SECURITY_MAP[symbol.toUpperCase()];
+    if (!mapping) {
+      throw new Error(`No default Dhan security ID mapped for ${symbol}.`);
+    }
+
+    let targetExpiry = expiry;
+    if (!targetExpiry) {
+      const expRes = await fetch(`${DHAN_BASE}/optionchain/expirylist`, {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          UnderlyingScrip: mapping.scrip,
+          UnderlyingSeg: mapping.seg,
+        }),
+      });
+      if (expRes.status === 401) {
+        const b = await expRes.json().catch(() => ({}));
+        throw new Error(this.diagnose401(b));
+      }
+      const expJson = await expRes.json();
+      targetExpiry = expJson?.data?.[0];
+    }
+
+    if (!targetExpiry) {
+      throw new Error(`Could not resolve active expiry from DhanHQ for ${symbol}.`);
+    }
+
+    const res = await fetch(`${DHAN_BASE}/optionchain`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({
+        UnderlyingScrip: mapping.scrip,
+        UnderlyingSeg: mapping.seg,
+        Expiry: targetExpiry,
+      }),
+    });
+
+    if (res.status === 401) {
+      const b = await res.json().catch(() => ({}));
+      throw new Error(this.diagnose401(b));
+    }
+
+    if (!res.ok) {
+      throw new Error(`DhanHQ option chain HTTP ${res.status}`);
+    }
+
+    const json = await res.json();
+    return {
+      symbol: symbol.toUpperCase(),
+      expiry: targetExpiry,
+      raw: json,
+    };
+  }
+
+  getStatus() {
+    return {
+      source: 'dhan-data-api',
+      configured: this.isConfigured(),
+      clientIdMasked: this.clientId
+        ? `${this.clientId.slice(0, 3)}***${this.clientId.slice(-2)}`
+        : null,
+      autoRenew: this.autoRenew,
+      persistLocal: this.persistLocal,
+      tokenInfo: this.accessToken ? inspectJwtExpiry(this.accessToken) : null,
+      lastTest: this.lastTest,
+    };
+  }
+}
+
+export const dhanClient = new DhanClient();

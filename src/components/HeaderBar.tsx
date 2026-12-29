@@ -1,0 +1,384 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Bell,
+  BellOff,
+  Cable,
+  ChevronDown,
+  Download,
+  ExternalLink,
+  ScrollText,
+  Search,
+  TrendingUp,
+} from 'lucide-react';
+import { DataSourceMode, MarketSnapshot } from '../types/market';
+import { PRIMARY_TABS, SYMBOLS } from '../data/symbols';
+import { getMarketSessionStatus } from '../utils/marketHours';
+
+interface HeaderBarProps {
+  snapshot: MarketSnapshot;
+  activeSymbol: string;
+  onSelectSymbol: (sym: string) => void;
+  sourceMode: DataSourceMode;
+  backendOnline: boolean;
+  alertsOn: boolean;
+  onToggleAlerts: () => void;
+  onOpenLog: () => void;
+  onOpenDataSource: () => void;
+  onOpenTradingView: () => void;
+  onOpenPatchNotes: () => void;
+  logCount: number;
+}
+
+export const HeaderBar: React.FC<HeaderBarProps> = ({
+  snapshot,
+  activeSymbol,
+  onSelectSymbol,
+  sourceMode,
+  backendOnline,
+  alertsOn,
+  onToggleAlerts,
+  onOpenLog,
+  onOpenDataSource,
+  onOpenTradingView,
+  onOpenPatchNotes,
+  logCount,
+}) => {
+  const [clock, setClock] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<{
+    currentVersion: string;
+    latestVersion: string;
+    updateAvailable: boolean;
+    notes?: string;
+    downloadUrl?: string;
+  } | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const checkUpdates = async (manual = false) => {
+    setCheckingUpdate(true);
+    try {
+      const r = await fetch('/api/updates/check');
+      const data = await r.json();
+      if (data?.ok) {
+        setUpdateInfo(data);
+        if (manual && !data.updateAvailable) {
+          alert(`PulseFlow v${data.currentVersion} is up to date.`);
+        }
+      }
+    } catch {
+      if (manual) alert('Could not reach update checker.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  useEffect(() => {
+    void checkUpdates(false);
+  }, []);
+
+  useEffect(() => {
+    const update = () => {
+      setClock(
+        new Date().toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour12: false,
+        })
+      );
+    };
+    update();
+    const id = setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const handleClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClick);
+    return () => document.removeEventListener('mousedown', handleClick);
+  }, []);
+
+  const filteredSymbols = SYMBOLS.filter(
+    (s) =>
+      s.symbol.toLowerCase().includes(query.toLowerCase()) ||
+      s.displayName.toLowerCase().includes(query.toLowerCase())
+  );
+
+  const isPos = snapshot.change >= 0;
+  const session = getMarketSessionStatus(snapshot.symbol.exchange);
+
+  return (
+    <header className="sticky top-0 z-30 border-b border-[#1e2a3a] bg-[#0b1017]/95 backdrop-blur-md">
+      {/* Row 1: Primary brand, symbol tabs, live spot & status pills */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          {/* Logo */}
+          <div className="flex items-center gap-2 pr-1">
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-gradient-to-br from-emerald-500 to-cyan-500 text-xs font-extrabold text-[#06120e] shadow-sm shadow-emerald-500/20">
+              PF
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-bold tracking-tight text-white">PulseFlow</div>
+            </div>
+          </div>
+
+          {/* Primary index switcher pills */}
+          <nav className="flex items-center gap-1 rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5">
+            {PRIMARY_TABS.map((sym) => {
+              const active = activeSymbol === sym;
+              return (
+                <button
+                  key={sym}
+                  onClick={() => onSelectSymbol(sym)}
+                  className={`rounded px-2.5 py-1 text-[11px] font-semibold tracking-wide transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-amber-400 text-[#0c1118] shadow-sm'
+                      : 'text-slate-400 hover:bg-[#18212e] hover:text-slate-200'
+                  }`}
+                >
+                  {sym}
+                </button>
+              );
+            })}
+
+            {/* Searchable Stocks & Indices dropdown */}
+            <div className="relative" ref={dropdownRef}>
+              <button
+                onClick={() => setPickerOpen((v) => !v)}
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  !PRIMARY_TABS.includes(activeSymbol)
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    : 'text-slate-300 hover:bg-[#18212e]'
+                }`}
+              >
+                <Search className="h-3 w-3" />
+                <span className="hidden sm:inline">
+                  {PRIMARY_TABS.includes(activeSymbol) ? 'STOCKS' : activeSymbol}
+                </span>
+                <ChevronDown className="h-3 w-3" />
+              </button>
+
+              {pickerOpen && (
+                <div className="absolute left-0 top-full mt-1.5 w-72 rounded-lg border border-[#2b3a4f] bg-[#10161f] p-2 shadow-2xl z-50">
+                  <div className="relative mb-2">
+                    <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      autoFocus
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Search NIFTY, SENSEX, RELIANCE, DLF..."
+                      className="w-full rounded-md border border-[#223042] bg-[#0a0f16] py-1.5 pl-8 pr-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500/60"
+                    />
+                  </div>
+                  <div className="max-h-64 overflow-y-auto space-y-0.5">
+                    {filteredSymbols.map((s) => (
+                      <button
+                        key={s.symbol}
+                        onClick={() => {
+                          onSelectSymbol(s.symbol);
+                          setPickerOpen(false);
+                          setQuery('');
+                        }}
+                        className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                          s.symbol === activeSymbol
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'text-slate-300 hover:bg-[#18212e]'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-semibold">{s.symbol}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {s.displayName} · {s.exchange}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono tabular-nums">
+                          <div className="text-[11px]">
+                            {s.basePrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </div>
+                          <div className="text-[10px] text-slate-500">lot {s.lotSize}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </nav>
+
+          {/* Live Spot Price */}
+          <div className="flex items-baseline gap-2 pl-1">
+            <span className="font-mono text-lg sm:text-xl font-bold tracking-tight text-white tabular-nums">
+              {snapshot.spot.toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </span>
+            <span
+              className={`font-mono text-xs font-medium tabular-nums ${
+                isPos ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {isPos ? '+' : ''}
+              {snapshot.change.toFixed(2)} ({isPos ? '+' : ''}
+              {snapshot.changePct.toFixed(2)}%)
+            </span>
+          </div>
+        </div>
+
+        {/* Status pills matching DT Flow */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium tabular-nums ${
+              sourceMode === 'sim'
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                : session.isOpen
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-slate-600/40 bg-[#11161f] text-slate-400'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                sourceMode === 'sim'
+                  ? 'bg-amber-400 animate-live-dot'
+                  : session.isOpen
+                    ? 'bg-emerald-400 animate-live-dot'
+                    : 'bg-slate-500'
+              }`}
+            />
+            {sourceMode === 'sim'
+              ? `replay sim · ${snapshot.refreshSeconds}s`
+              : session.isOpen
+                ? `chain live · ${snapshot.refreshSeconds}s`
+                : 'frozen · EOD'}
+          </span>
+          <span
+            title={`${session.exchange} session: ${session.hoursLabel}`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${
+              session.isOpen
+                ? 'border-emerald-500/25 bg-[#0f171d] text-emerald-300'
+                : 'border-slate-600/40 bg-[#11161f] text-slate-400'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                session.isOpen ? 'bg-emerald-400' : 'bg-slate-500'
+              }`}
+            />
+            {session.label}
+          </span>
+          <span className="hidden md:inline-flex items-center rounded-full border border-[#223042] bg-[#10161f] px-2.5 py-0.5 text-slate-300">
+            expiry {snapshot.symbol.expiryLabel}
+          </span>
+          <span className="hidden lg:inline-flex items-center rounded-full border border-[#223042] bg-[#10161f] px-2.5 py-0.5 text-slate-400">
+            history ok · {snapshot.historySessions} sessions
+          </span>
+        </div>
+      </div>
+
+      {/* Row 2: IST Clock, Alerts, Log, Data Sources (NSE MCP / Dhan), Connect TradingView */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#16202e] bg-[#0a0f16] px-3 py-1.5 text-[11px] sm:px-4">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-slate-400 tabular-nums">{clock || '10:21:50'} IST</span>
+          <button
+            onClick={onToggleAlerts}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-medium transition-colors cursor-pointer ${
+              alertsOn
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-[#243244] bg-[#121923] text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {alertsOn ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
+            {alertsOn ? 'alerts on' : 'alerts off'}
+          </button>
+          <button
+            onClick={onOpenLog}
+            className="inline-flex items-center gap-1 rounded border border-[#243244] bg-[#121923] px-2 py-0.5 text-slate-300 hover:bg-[#1a2433] cursor-pointer"
+          >
+            <ScrollText className="h-3 w-3 text-slate-400" />
+            log
+            <span className="rounded bg-[#1e2a3a] px-1 font-mono text-[10px] text-slate-300 tabular-nums">
+              {logCount}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Data Source Selector button: NSE India MCP / Dhan Data API */}
+          <button
+            onClick={onOpenDataSource}
+            className="inline-flex items-center gap-1.5 rounded border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-0.5 font-medium text-cyan-200 hover:bg-cyan-500/20 transition-colors cursor-pointer"
+          >
+            <Cable className="h-3 w-3 text-cyan-400" />
+            <span>
+              {sourceMode === 'nse-mcp'
+                ? 'NSE India MCP'
+                : sourceMode === 'dhan'
+                  ? 'Dhan Data API'
+                  : 'Replay Sim'}
+            </span>
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                backendOnline ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+              title={backendOnline ? 'Bridge server online' : 'Local browser mode'}
+            />
+          </button>
+
+          {/* In-App Update Button */}
+          <button
+            onClick={async () => {
+              if (updateInfo?.updateAvailable) {
+                if (updateInfo.downloadUrl) {
+                  window.open(updateInfo.downloadUrl, '_blank');
+                } else {
+                  const res = await fetch('/api/updates/install', { method: 'POST' });
+                  if (!res.ok) alert('Run the latest PulseFlow-Setup.exe to update.');
+                }
+              } else {
+                await checkUpdates(true);
+              }
+            }}
+            title={
+              updateInfo?.updateAvailable
+                ? `Update to v${updateInfo.latestVersion}: ${updateInfo.notes || ''}`
+                : 'Check for PulseFlow updates'
+            }
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer ${
+              updateInfo?.updateAvailable
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 animate-pulse'
+                : 'border-[#243244] bg-[#121923] text-slate-300 hover:text-white'
+            }`}
+          >
+            <Download className="h-3 w-3" />
+            {checkingUpdate
+              ? 'Checking...'
+              : updateInfo?.updateAvailable
+                ? `Update v${updateInfo.latestVersion}`
+                : `v${updateInfo?.currentVersion || '1.3.1'}`}
+          </button>
+          <button
+            onClick={onOpenPatchNotes}
+            title="View What's New / Patch Notes"
+            className="hidden sm:inline-flex items-center rounded border border-[#243244] bg-[#121923] px-2 py-0.5 text-[10.5px] text-slate-300 hover:text-emerald-300 cursor-pointer"
+          >
+            Notes
+          </button>
+
+          {/* Connect to TradingView button */}
+          <button
+            onClick={onOpenTradingView}
+            className="inline-flex items-center gap-1.5 rounded border border-[#2b3a4f] bg-[#131b26] px-2.5 py-0.5 font-semibold text-white hover:border-blue-400/60 hover:bg-blue-500/15 transition-colors cursor-pointer"
+          >
+            <TrendingUp className="h-3 w-3 text-blue-400" />
+            <span>TradingView</span>
+            <ExternalLink className="h-2.5 w-2.5 text-slate-400" />
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+};

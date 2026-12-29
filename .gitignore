@@ -1,0 +1,9 @@
+node_modules/
+dist/
+installer/
+release/
+server/.dhan-local.json
+installer/devices.json
+.env
+.env.*
+*.log

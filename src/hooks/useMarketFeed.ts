@@ -1,0 +1,353 @@
+import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  CandlePoint,
+  DataSourceMode,
+  DhanConfigState,
+  EventLogEntry,
+  MarketSnapshot,
+  OptionStrikeRow,
+  OrderBaseline,
+  Timeframe,
+} from '../types/market';
+import { findSymbol } from '../data/symbols';
+import { generateSnapshot, tickSnapshot } from '../utils/analytics';
+import { playAlertBeep } from '../utils/sound';
+import { getMarketSessionStatus } from '../utils/marketHours';
+
+const nowIST = () =>
+  new Date().toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour12: false,
+  });
+
+function formatTimeLabel(unixSec: number, tf: Timeframe): string {
+  const d = new Date(unixSec * 1000);
+  if (tf === '1h') {
+    return d.toLocaleDateString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+    });
+  }
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function enrichRealCandles(
+  raw: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
+  tf: Timeframe
+): CandlePoint[] {
+  let ceFlow = 3.2;
+  let peFlow = 4.1;
+  return raw.map((c, i) => {
+    const prev = i > 0 ? raw[i - 1] : c;
+    const isBull = c.close >= c.open;
+    const move = c.close - prev.close;
+    const bodyPct = Math.abs(c.close - c.open) / Math.max(0.01, c.high - c.low);
+
+    ceFlow += isBull ? 0.08 : 0.42;
+    peFlow += isBull ? 0.45 : 0.06;
+    const netFlow = peFlow - ceFlow;
+    const deltaLots15m = Number(((move / Math.max(1, c.close * 0.0012)) * 18).toFixed(1));
+
+    const pt: CandlePoint = {
+      time: c.time,
+      label: formatTimeLabel(c.time, tf),
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+      ceOiFlow: Number(ceFlow.toFixed(2)),
+      peOiFlow: Number(peFlow.toFixed(2)),
+      netOiFlow: Number(netFlow.toFixed(2)),
+      deltaLots15m,
+      deltaMultiple: Number((deltaLots15m / 85).toFixed(1)),
+    };
+
+    if (i > 2 && i < raw.length - 1) {
+      const p2 = raw[i - 2];
+      const wasDown = prev.close < p2.close;
+      const wasUp = prev.close > p2.close;
+
+      if (wasDown && isBull && c.close > prev.high && bodyPct > 0.45) {
+        pt.buyDot = true;
+        if (i % 7 === 0 || Math.abs(move) > c.close * 0.0018) pt.signalTag = 'BUY';
+      } else if (wasUp && !isBull && c.close < prev.low && bodyPct > 0.45) {
+        pt.exitDot = true;
+        if (i % 9 === 0 || Math.abs(move) > c.close * 0.0018) pt.signalTag = 'FLIP BEAR';
+      } else if (!isBull && c.low < prev.low && c.close > (c.low + c.high) * 0.55) {
+        pt.buyDot = true;
+        if (i % 13 === 0) pt.signalTag = 'FADE';
+      }
+    }
+
+    return pt;
+  });
+}
+
+export function useMarketFeed(
+  symbolCode: string,
+  timeframe: Timeframe,
+  sourceMode: DataSourceMode,
+  refreshSec: number,
+  alertsOn: boolean
+) {
+  const symbolInfo = findSymbol(symbolCode);
+  const [snapshot, setSnapshot] = useState<MarketSnapshot>(() =>
+    generateSnapshot(symbolInfo, 'Loading live levels...')
+  );
+  const [backendOnline, setBackendOnline] = useState(false);
+  const [dhanStatus, setDhanStatus] = useState<DhanConfigState>({
+    configured: false,
+    clientIdMasked: null,
+    lastTest: null,
+  });
+  const [logs, setLogs] = useState<EventLogEntry[]>([]);
+
+  const alertsRef = useRef(alertsOn);
+  alertsRef.current = alertsOn;
+
+  const pushLog = useCallback((entry: Omit<EventLogEntry, 'id' | 'time'>) => {
+    setLogs((prev) => [
+      { ...entry, id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, time: nowIST() },
+      ...prev.slice(0, 79),
+    ]);
+  }, []);
+
+  // Fetch REAL Option Chain from NSE India MCP or DhanHQ v2 API
+  const fetchLiveOptionChain = useCallback(async () => {
+    const endpoint =
+      sourceMode === 'dhan'
+        ? `/api/dhan/option-chain?symbol=${encodeURIComponent(symbolCode)}`
+        : `/api/nse/option-chain?symbol=${encodeURIComponent(symbolCode)}`;
+
+    if (sourceMode === 'sim') return null;
+
+    try {
+      const res = await fetch(endpoint);
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json?.ok && json?.normalized?.optionChain?.length) {
+        return {
+          ...json.normalized,
+          source: json.source === 'dhan-data-api' ? 'LIVE · DHAN v2' : 'LIVE · NSE MCP',
+        } as {
+          spot: number;
+          expiry: string;
+          pcr: number;
+          totalCallOI: number;
+          totalPutOI: number;
+          maxPain: number;
+          optionChain: OptionStrikeRow[];
+          source: string;
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [symbolCode, sourceMode]);
+
+  // Fetch REAL live chart candles & true spot levels + merge live option chain
+  const fetchLiveAll = useCallback(async () => {
+    const info = findSymbol(symbolCode);
+    const [chartRes, ocData] = await Promise.all([
+      fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetchLiveOptionChain(),
+    ]);
+
+    if (!chartRes?.ok && !ocData) return false;
+
+    const realSpot = Number(ocData?.spot || chartRes?.spot || info.basePrice);
+    const realPrevClose = Number(chartRes?.prevClose || realSpot);
+    const anchoredInfo = {
+      ...info,
+      basePrice: realSpot,
+      expiryLabel: ocData?.expiry || info.expiryLabel,
+    };
+
+    const session = getMarketSessionStatus(info.exchange);
+    const closedSuffix = !session.isOpen && sourceMode !== 'sim' ? ' · Market Closed (EOD)' : '';
+    const sourceLabel = ocData
+      ? `${ocData.source} + Live Chart${closedSuffix}`
+      : chartRes?.ok
+        ? `Real ${info.exchange} Data${closedSuffix}`
+        : session.isOpen || sourceMode === 'sim'
+          ? 'Fallback'
+          : `${info.exchange} Closed (EOD)`;
+
+    const freshSnap = generateSnapshot(anchoredInfo, sourceLabel);
+    const change = Number((realSpot - realPrevClose).toFixed(2));
+    const changePct = Number(((change / Math.max(1, realPrevClose)) * 100).toFixed(2));
+
+    setSnapshot({
+      ...freshSnap,
+      spot: realSpot,
+      prevClose: realPrevClose,
+      change,
+      changePct,
+      candles: chartRes?.candles?.length ? enrichRealCandles(chartRes.candles, timeframe) : freshSnap.candles,
+      optionChain: ocData?.optionChain?.length ? ocData.optionChain : freshSnap.optionChain,
+      pcr: ocData ? ocData.pcr : freshSnap.pcr,
+      totalCallOI: ocData ? ocData.totalCallOI : freshSnap.totalCallOI,
+      totalPutOI: ocData ? ocData.totalPutOI : freshSnap.totalPutOI,
+      maxPain: ocData
+        ? { ...freshSnap.maxPain, current: ocData.maxPain, upcoming: ocData.maxPain }
+        : freshSnap.maxPain,
+      marketOpen: session.isOpen,
+      isLiveFeed: Boolean(chartRes?.ok || ocData) && session.isOpen,
+      lastUpdated: nowIST(),
+    });
+    setBackendOnline(true);
+    return true;
+  }, [symbolCode, timeframe, fetchLiveOptionChain]);
+
+  useEffect(() => {
+    const info = findSymbol(symbolCode);
+    void (async () => {
+      const ok = await fetchLiveAll();
+      pushLog({
+        type: 'DATA',
+        side: ok ? 'BULL' : 'NEUTRAL',
+        message: ok
+          ? `Synced live data for ${info.displayName} (${timeframe})`
+          : `Using fallback for ${info.displayName} (${timeframe})`,
+      });
+    })();
+  }, [symbolCode, timeframe, sourceMode, fetchLiveAll, pushLog]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch('/api/health');
+        if (!res.ok) return;
+        const data = await res.json();
+        setBackendOnline(true);
+        if (data?.dhan) setDhanStatus(data.dhan);
+      } catch {
+        setBackendOnline(false);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    const info = findSymbol(symbolCode);
+    const session = getMarketSessionStatus(info.exchange);
+
+    // Do NOT run fake ticks when market is CLOSED (unless user explicitly picks Replay Sim)!
+    if (!session.isOpen && sourceMode !== 'sim') {
+      return;
+    }
+
+    const livePoll = setInterval(() => {
+      if (getMarketSessionStatus(info.exchange).isOpen) {
+        void fetchLiveAll();
+      }
+    }, Math.max(10000, refreshSec * 2500));
+
+    const softTick = setInterval(() => {
+      // Only simulate micro-ticks if user explicitly selected Replay Sim OR market is genuinely open
+      if (sourceMode !== 'sim' && !getMarketSessionStatus(info.exchange).isOpen) return;
+      setSnapshot((prev) => {
+        const next = tickSnapshot(prev);
+        if (next.regime !== prev.regime && alertsRef.current) {
+          playAlertBeep(next.biasScore > 0 ? 'bull' : next.biasScore < 0 ? 'bear' : 'neutral');
+        }
+        return next;
+      });
+    }, Math.max(2000, refreshSec * 1000));
+
+    return () => {
+      clearInterval(livePoll);
+      clearInterval(softTick);
+    };
+  }, [fetchLiveAll, refreshSec, symbolCode, sourceMode]);
+
+  const addBaseline = useCallback(
+    (baseline: Omit<OrderBaseline, 'id' | 'timestamp'>) => {
+      const entry: OrderBaseline = {
+        ...baseline,
+        id: `custom-${Date.now()}`,
+        timestamp: nowIST().slice(0, 5),
+      };
+      setSnapshot((prev) => ({
+        ...prev,
+        baselines: [entry, ...prev.baselines],
+      }));
+      pushLog({
+        type: 'ORDER',
+        side: entry.side === 'BUY' ? 'BULL' : 'BEAR',
+        message: `Added ${entry.side} baseline @ ${entry.price.toLocaleString('en-IN')} (${
+          entry.state === 'GIVEN' ? 'solid' : 'dotted'
+        })`,
+      });
+      if (alertsRef.current) {
+        playAlertBeep(entry.side === 'BUY' ? 'bull' : 'bear');
+      }
+    },
+    [pushLog]
+  );
+
+  const toggleBaselineState = useCallback((id: string) => {
+    setSnapshot((prev) => ({
+      ...prev,
+      baselines: prev.baselines.map((b) =>
+        b.id === id ? { ...b, state: b.state === 'GIVEN' ? 'EXECUTING' : 'GIVEN' } : b
+      ),
+    }));
+  }, []);
+
+  const saveDhanConfig = useCallback(
+    async (payload: {
+      clientId: string;
+      accessToken: string;
+      autoRenew: boolean;
+      persistLocal: boolean;
+    }) => {
+      const res = await fetch('/api/dhan/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      setDhanStatus(json);
+      return json;
+    },
+    []
+  );
+
+  const testDhanConnection = useCallback(async () => {
+    const res = await fetch('/api/dhan/test', { method: 'POST' });
+    const json = await res.json();
+    setDhanStatus((prev) => ({ ...prev, lastTest: json }));
+    return json;
+  }, []);
+
+  const renewDhanToken = useCallback(async () => {
+    const res = await fetch('/api/dhan/renew', { method: 'POST' });
+    const json = await res.json();
+    if (json?.status) setDhanStatus(json.status);
+    return json;
+  }, []);
+
+  return {
+    snapshot,
+    backendOnline,
+    dhanStatus,
+    logs,
+    addBaseline,
+    toggleBaselineState,
+    saveDhanConfig,
+    testDhanConnection,
+    renewDhanToken,
+    refreshLive: fetchLiveAll,
+    clearLogs: () => setLogs([]),
+  };
+}

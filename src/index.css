@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --bg-obsidian: #090d12;
+  --bg-panel: #0f151e;
+  --bg-card: #131a24;
+  --bg-hover: #18212e;
+  --border-hairline: #1e2a3a;
+  --border-strong: #2b3a4f;
+  --accent-green: #10b981;
+  --accent-green-bright: #22c55e;
+  --accent-red: #f43f5e;
+  --accent-amber: #f59e0b;
+  --accent-cyan: #22d3ee;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-obsidian);
+  color: #e2e8f0;
+  font-family: var(--font-sans);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp custom scrollbars matching trading terminal */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b1017;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243244;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #33465f;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.92); }
+}
+
+.animate-live-dot {
+  animation: pulse-dot 1.8s ease-in-out infinite;
+}
+
+.terminal-panel {
+  background: linear-gradient(180deg, rgba(16, 22, 31, 0.98) 0%, rgba(12, 17, 24, 0.98) 100%);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+}
+
+.terminal-panel-drag {
+  border-color: rgba(16, 185, 129, 0.6);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25), 0 12px 30px rgba(0, 0, 0, 0.45);
+}
