@@ -54,6 +54,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     downloadUrl?: string;
   } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingPct, setUpdatingPct] = useState<number | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const checkUpdates = async (manual = false) => {
@@ -68,7 +69,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         }
       }
     } catch {
-      if (manual) alert('Could not reach update checker.');
+      if (manual) alert('Could not reach update server.');
     } finally {
       setCheckingUpdate(false);
     }
@@ -76,6 +77,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
   useEffect(() => {
     void checkUpdates(false);
+    // Re-check GitHub Releases automatically every 2 minutes while the app is open
+    const id = setInterval(() => void checkUpdates(false), 2 * 60 * 1000);
+    return () => clearInterval(id);
   }, []);
 
   useEffect(() => {
@@ -328,15 +332,35 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             />
           </button>
 
-          {/* In-App Update Button */}
+          {/* In-App Update Button (glows bright emerald when new version is available) */}
           <button
+            disabled={updatingPct !== null}
             onClick={async () => {
               if (updateInfo?.updateAvailable) {
-                if (updateInfo.downloadUrl) {
-                  window.open(updateInfo.downloadUrl, '_blank');
-                } else {
+                setUpdatingPct(1);
+                const poller = setInterval(async () => {
+                  try {
+                    const pr = await fetch('/api/updates/progress');
+                    const pd = await pr.json();
+                    if (typeof pd?.progress === 'number') setUpdatingPct(pd.progress);
+                    if (pd?.status === 'error') {
+                      clearInterval(poller);
+                      setUpdatingPct(null);
+                      alert(`Update failed: ${pd.error || 'Unknown error'}`);
+                    }
+                  } catch {
+                    clearInterval(poller);
+                  }
+                }, 400);
+                try {
                   const res = await fetch('/api/updates/install', { method: 'POST' });
-                  if (!res.ok) alert('Run the latest PulseFlow-Setup.exe to update.');
+                  if (!res.ok) {
+                    clearInterval(poller);
+                    setUpdatingPct(null);
+                    alert('Could not start update installer.');
+                  }
+                } catch {
+                  // Expected once app exits to launch installer
                 }
               } else {
                 await checkUpdates(true);
@@ -344,21 +368,30 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             }}
             title={
               updateInfo?.updateAvailable
-                ? `Update to v${updateInfo.latestVersion}: ${updateInfo.notes || ''}`
-                : 'Check for PulseFlow updates'
+                ? `New version v${updateInfo.latestVersion} available: ${updateInfo.notes || ''}`
+                : 'Up to date — click to check for PulseFlow updates'
             }
-            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer ${
-              updateInfo?.updateAvailable
-                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 animate-pulse'
-                : 'border-[#243244] bg-[#121923] text-slate-300 hover:text-white'
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold transition-all cursor-pointer ${
+              updatingPct !== null
+                ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.6)]'
+                : updateInfo?.updateAvailable
+                  ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100 shadow-[0_0_16px_rgba(16,185,129,0.85)] ring-1 ring-emerald-400/70 animate-pulse hover:bg-emerald-500/35'
+                  : 'border-[#243244] bg-[#121923] text-slate-300 hover:text-white'
             }`}
           >
+            {updateInfo?.updateAvailable && updatingPct === null && (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_6px_#6ee7b7]" />
+            )}
             <Download className="h-3 w-3" />
-            {checkingUpdate
-              ? 'Checking...'
-              : updateInfo?.updateAvailable
-                ? `Update v${updateInfo.latestVersion}`
-                : `v${updateInfo?.currentVersion || '1.3.1'}`}
+            {updatingPct !== null
+              ? updatingPct >= 100
+                ? 'Installing...'
+                : `Updating ${updatingPct}%`
+              : checkingUpdate
+                ? 'Checking...'
+                : updateInfo?.updateAvailable
+                  ? `Update v${updateInfo.latestVersion}`
+                  : `v${updateInfo?.currentVersion || '1.3.2'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

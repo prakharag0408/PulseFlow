@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.3.2',
+    date: '29 Dec 2026',
+    highlights: [
+      'Glowing emerald Update button with pulsing dot automatically lights up whenever a new GitHub Release is published (and returns to normal after updating)',
+      'Auto-checks GitHub Releases every 2 minutes in the background while PulseFlow stays open',
+      'Live download progress (Updating X% → Installing...) shown right inside the Update button',
+    ],
+  },
+  {
     version: '1.3.1',
     date: '29 Dec 2026',
     highlights: [
