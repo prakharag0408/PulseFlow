@@ -1,12 +1,14 @@
 /**
- * Live NSE F&O Stock Catalog & Ban-List service using official NSE archive CSVs:
- *   - All F&O symbols + real lot sizes: fo_mktlots.csv
- *   - Daily F&O ban list:              fo_secban.csv
+ * Live NSE F&O Stock Catalog, Ban-List & Top Movers service:
+ *   - All F&O symbols + real lot sizes: fo_mktlots.csv (auto-refreshes every 5 min)
+ *   - Daily F&O ban list:              fo_secban.csv   (auto-refreshes every 5 min)
+ *   - Live Top Bullish / Bearish:      single batch Kite MCP quote call (<= 500 symbols)
  */
 
 const BAN_URL = 'https://nsearchives.nseindia.com/content/fo/fo_secban.csv';
 const LOTS_URL = 'https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv';
-const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const MOVERS_TTL_MS = 45 * 1000;
 
 export function parseBanCsv(csvText) {
   const lines = String(csvText || '')
@@ -61,7 +63,41 @@ export function parseLotsCsv(csvText) {
   return items;
 }
 
+export function rankFnoMovers(quotesMap) {
+  const rows = [];
+  for (const [id, q] of Object.entries(quotesMap || {})) {
+    const symbol = id.includes(':') ? id.split(':')[1] : id;
+    const ltp = Number(q?.last_price || 0);
+    const prev = Number(q?.ohlc?.close || 0);
+    const vol = Number(q?.volume || 0);
+    if (!(ltp > 0) || !(prev > 0)) continue;
+    const changePct = Number((((ltp - prev) / prev) * 100).toFixed(2));
+    rows.push({ symbol, changePct, vol });
+  }
+
+  const maxAbs = Math.max(1, ...rows.map((r) => Math.abs(r.changePct)));
+  const toMover = (r, direction) => ({
+    symbol: r.symbol,
+    changePct: r.changePct,
+    buildup: direction === 'BULLISH' ? 'LB' : 'SB',
+    durationMin: 0,
+    score: Math.max(10, Math.min(100, Math.round((Math.abs(r.changePct) / maxAbs) * 100))),
+    direction,
+  });
+
+  const sortedDesc = [...rows].sort((a, b) => b.changePct - a.changePct);
+  const sortedAsc = [...rows].sort((a, b) => a.changePct - b.changePct);
+
+  return {
+    bullish: sortedDesc.filter((r) => r.changePct >= 0).slice(0, 5).map((r) => toMover(r, 'BULLISH')),
+    bearish: sortedAsc.filter((r) => r.changePct < 0).slice(0, 5).map((r) => toMover(r, 'BEARISH')),
+    liquidCount: rows.filter((r) => r.vol > 0).length,
+    totalFO: rows.length,
+  };
+}
+
 let cache = { ts: 0, payload: null };
+let moversCache = { ts: 0, payload: null };
 
 async function fetchText(url) {
   const controller = new AbortController();
@@ -100,5 +136,20 @@ export async function getFnoCatalog() {
   };
 
   if (items.length > 0) cache = { ts: Date.now(), payload };
+  return payload;
+}
+
+export async function getFnoMovers(kiteClient) {
+  if (moversCache.payload && Date.now() - moversCache.ts < MOVERS_TTL_MS) {
+    return moversCache.payload;
+  }
+  const catalog = await getFnoCatalog();
+  const stocks = catalog.items.filter((x) => x.category === 'STOCK').map((x) => `NSE:${x.symbol}`).slice(0, 400);
+  if (!stocks.length) throw new Error('F&O stock list unavailable.');
+
+  const qRes = await kiteClient.callTool('market', { mode: 'quote', instruments: stocks }, 20000);
+  const ranked = rankFnoMovers(qRes?.data || {});
+  const payload = { ok: true, ...ranked, totalFO: stocks.length, fetchedAt: new Date().toISOString() };
+  moversCache = { ts: Date.now(), payload };
   return payload;
 }

@@ -32,8 +32,9 @@ $Json = @{
   installerPath = $Installer
   publishedAt   = (Get-Date).ToString("o")
 } | ConvertTo-Json
-Set-Content -Path $Manifest -Value $Json -Encoding UTF8
-Set-Content -Path $RootManifest -Value $Json -Encoding UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($Manifest, $Json, $utf8NoBom)
+[System.IO.File]::WriteAllText($RootManifest, $Json, $utf8NoBom)
 
 Write-Host "==> Publishing $Tag to github.com/$Repo..." -ForegroundColor Cyan
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {

@@ -116,6 +116,9 @@ export function useMarketFeed(
   const abortRef = useRef<AbortController | null>(null);
   // Real per-session tracker so minutesAgo & OI changes are genuine, never fake array indices
   const writerSessionRef = useRef<Record<string, { firstSeenMs: number; firstSeenLabel: string; spotAtFirstSeen: number; initialOI: number }>>({});
+  // Live lot sizes from official NSE fo_mktlots.csv (auto-updated without app rebuilds)
+  const liveLotsRef = useRef<Record<string, number>>({});
+  const moversRef = useRef<{ bullish: MarketSnapshot['bullishMovers']; bearish: MarketSnapshot['bearishMovers']; liquidCount: number; totalFO: number } | null>(null);
 
   const pushLog = useCallback((entry: Omit<EventLogEntry, 'id' | 'time'>) => {
     setLogs((prev) => [
@@ -194,8 +197,10 @@ export function useMarketFeed(
     const activeExpiry = ocData?.expiry
       ? pickActiveExpiryFromList([ocData.expiry], info.symbol, info.exchange)
       : getNextExpiryLabel(info.symbol, info.exchange);
+    const activeLotSize = liveLotsRef.current[info.symbol.toUpperCase()] || info.lotSize;
     const anchoredInfo = {
       ...info,
+      lotSize: activeLotSize,
       basePrice: realSpot,
       expiryLabel: activeExpiry,
     };
@@ -282,8 +287,8 @@ export function useMarketFeed(
         const openLtp = Number((side === 'CE' ? r.callOpen : r.putOpen) || ltp);
         const rec = trackStrike(side, r.strike, oi);
 
-        const initialLotsK = Number((rec.initialOI / Math.max(1, info.lotSize) / 1000).toFixed(1));
-        const currentLotsK = Number((oi / Math.max(1, info.lotSize) / 1000).toFixed(1));
+        const initialLotsK = Number((rec.initialOI / Math.max(1, anchoredInfo.lotSize) / 1000).toFixed(1));
+        const currentLotsK = Number((oi / Math.max(1, anchoredInfo.lotSize) / 1000).toFixed(1));
         const oiUnwindPct =
           rec.initialOI > 0 && oi < rec.initialOI
             ? Math.round(((rec.initialOI - oi) / rec.initialOI) * 100)
@@ -378,6 +383,10 @@ export function useMarketFeed(
         exited: 0,
       },
       optionChain: ocData?.optionChain?.length ? ocData.optionChain : freshSnap.optionChain,
+      bullishMovers: moversRef.current?.bullish?.length ? moversRef.current.bullish : freshSnap.bullishMovers,
+      bearishMovers: moversRef.current?.bearish?.length ? moversRef.current.bearish : freshSnap.bearishMovers,
+      liquidCount: moversRef.current ? moversRef.current.liquidCount : freshSnap.liquidCount,
+      totalFO: moversRef.current ? moversRef.current.totalFO : freshSnap.totalFO,
       pcr: ocData ? ocData.pcr : freshSnap.pcr,
       totalCallOI: ocData ? ocData.totalCallOI : freshSnap.totalCallOI,
       totalPutOI: ocData ? ocData.totalPutOI : freshSnap.totalPutOI,
@@ -405,6 +414,59 @@ export function useMarketFeed(
       });
     })();
   }, [symbolCode, timeframe, sourceMode, fetchLiveAll, pushLog]);
+
+  useEffect(() => {
+    const syncCatalogAndMovers = async () => {
+      try {
+        const cr = await fetch('/api/fno/catalog');
+        if (cr.ok) {
+          const cd = await cr.json();
+          if (Array.isArray(cd?.items)) {
+            const nextMap: Record<string, number> = {};
+            for (const item of cd.items) {
+              if (item?.symbol && item?.lotSize > 0) nextMap[item.symbol.toUpperCase()] = Number(item.lotSize);
+            }
+            liveLotsRef.current = nextMap;
+            setSnapshot((prev) => {
+              const updatedLot = nextMap[prev.symbol.symbol.toUpperCase()];
+              return updatedLot && updatedLot !== prev.symbol.lotSize
+                ? { ...prev, symbol: { ...prev.symbol, lotSize: updatedLot } }
+                : prev;
+            });
+          }
+        }
+      } catch {
+        // keep built-in lots
+      }
+      try {
+        const mr = await fetch('/api/fno/movers');
+        if (mr.ok) {
+          const md = await mr.json();
+          if (md?.ok && (md.bullish?.length || md.bearish?.length)) {
+            moversRef.current = {
+              bullish: md.bullish || [],
+              bearish: md.bearish || [],
+              liquidCount: Number(md.liquidCount || 0),
+              totalFO: Number(md.totalFO || 0),
+            };
+            setSnapshot((prev) => ({
+              ...prev,
+              bullishMovers: md.bullish || prev.bullishMovers,
+              bearishMovers: md.bearish || prev.bearishMovers,
+              liquidCount: Number(md.liquidCount || prev.liquidCount),
+              totalFO: Number(md.totalFO || prev.totalFO),
+            }));
+          }
+        }
+      } catch {
+        // keep previous movers
+      }
+    };
+
+    void syncCatalogAndMovers();
+    const id = setInterval(() => void syncCatalogAndMovers(), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   useEffect(() => {
     void (async () => {

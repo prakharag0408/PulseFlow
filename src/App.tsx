@@ -34,7 +34,7 @@ export default function App() {
   const [showChain, setShowChain] = useState(true);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.6.0');
+  const [appVersion, setAppVersion] = useState('1.7.0');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update

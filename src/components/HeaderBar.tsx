@@ -62,7 +62,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const pollerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    void (async () => {
+    const loadCatalog = async () => {
       try {
         const res = await fetch('/api/fno/catalog');
         if (!res.ok) return;
@@ -73,8 +73,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       } catch {
         // fallback to built-in SYMBOLS list
       }
-    })();
+    };
+    void loadCatalog();
+    // Auto-refresh F&O stocks, bans & lot sizes every 5 minutes without requiring an app update
+    const catTimer = window.setInterval(() => void loadCatalog(), 5 * 60 * 1000);
     return () => {
+      window.clearInterval(catTimer);
       if (pollerRef.current != null) window.clearInterval(pollerRef.current);
     };
   }, []);
@@ -455,7 +459,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.6.0'}`}
+                  : `v${updateInfo?.currentVersion || '1.7.0'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { compareSemver, isValidSemver, isValidSymbol, calcGreeks, computeMaxPain } from '../server/quant.js';
 import { normalizeNseOptionChain, normalizeDhanOptionChain } from '../server/optionChainNormalizer.js';
 import { sanitizeField } from '../server/updateService.js';
-import { parseBanCsv, parseLotsCsv } from '../server/fnoService.js';
+import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -104,4 +104,19 @@ test('parseLotsCsv extracts indices and individual F&O stocks with lot sizes', (
   assert.equal(items[1].symbol, 'SAIL');
   assert.equal(items[1].category, 'STOCK');
   assert.equal(items[1].lotSize, 4000);
+});
+
+test('rankFnoMovers returns real top bullish and top bearish F&O stocks', () => {
+  const ranked = rankFnoMovers({
+    'NSE:ALPHA': { last_price: 105, ohlc: { close: 100 }, volume: 1000 },
+    'NSE:BETA': { last_price: 102, ohlc: { close: 100 }, volume: 500 },
+    'NSE:GAMMA': { last_price: 94, ohlc: { close: 100 }, volume: 800 },
+    'NSE:DELTA': { last_price: 99, ohlc: { close: 100 }, volume: 0 },
+  });
+  assert.equal(ranked.bullish[0].symbol, 'ALPHA');
+  assert.equal(ranked.bullish[0].changePct, 5);
+  assert.equal(ranked.bearish[0].symbol, 'GAMMA');
+  assert.equal(ranked.bearish[0].changePct, -6);
+  assert.equal(ranked.liquidCount, 3);
+  assert.equal(ranked.totalFO, 4);
 });

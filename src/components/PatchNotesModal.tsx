@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.0',
+    date: '30 Dec 2026',
+    highlights: [
+      'LIVE F&O MOVERS: replaced fixed LODHA/PATANJALI/AUBANK placeholders with real-time Top Bullish & Top Bearish F&O stocks ranked across all 224 NSE F&O stocks in one batch Kite call',
+      'FIXED NIFTY lot size (75 → 65) and FINNIFTY (65 → 60) — all lot sizes now auto-sync live from official NSE fo_mktlots.csv',
+      'Auto-refreshes F&O catalog, lot sizes, and ban list every 5 minutes — picks up newly added/removed F&O stocks & bans with zero app updates needed',
+    ],
+  },
+  {
     version: '1.6.0',
     date: '30 Dec 2026',
     highlights: [
