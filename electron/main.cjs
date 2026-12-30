@@ -6,6 +6,7 @@ let mainWindow = null;
 let serverRef = null;
 let wssRef = null;
 let dhanRef = null;
+let kiteRef = null;
 const PORT = 18787;
 
 async function startBackend() {
@@ -18,6 +19,7 @@ async function startBackend() {
     serverRef = started.server;
     wssRef = started.wss;
     dhanRef = started.dhanClient;
+    kiteRef = started.kiteMcpClient;
   }
 }
 
@@ -90,6 +92,7 @@ if (!gotLock) {
 
   app.on('window-all-closed', () => {
     try { dhanRef?.stop?.(); } catch { /* ignore */ }
+    try { kiteRef?.stop?.(); } catch { /* ignore */ }
     try { wssRef?.close?.(); } catch { /* ignore */ }
     try { serverRef?.close?.(); } catch { /* ignore */ }
     if (process.platform !== 'darwin') app.quit();

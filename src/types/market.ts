@@ -1,4 +1,4 @@
-export type DataSourceMode = 'nse-mcp' | 'dhan' | 'sim';
+export type DataSourceMode = 'kite' | 'nse-mcp' | 'dhan' | 'sim';
 
 export type Timeframe = '1m' | '3m' | '5m' | '15m' | '1h';
 

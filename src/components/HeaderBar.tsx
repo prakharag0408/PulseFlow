@@ -263,7 +263,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             {sourceMode === 'sim'
               ? `replay sim · ${snapshot.refreshSeconds}s`
               : session.isOpen
-                ? `chain live · ${snapshot.refreshSeconds}s`
+                ? `chain live · ${Math.max(10, Math.round(snapshot.refreshSeconds * 2.5))}s`
                 : 'frozen · EOD'}
           </span>
           <span
@@ -325,11 +325,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           >
             <Cable className="h-3 w-3 text-cyan-400" />
             <span>
-              {sourceMode === 'nse-mcp'
-                ? 'NSE India MCP'
-                : sourceMode === 'dhan'
-                  ? 'Dhan Data API'
-                  : 'Replay Sim'}
+              {sourceMode === 'kite'
+                ? 'Kite MCP (Live)'
+                : sourceMode === 'nse-mcp'
+                  ? 'NSE India MCP'
+                  : sourceMode === 'dhan'
+                    ? 'Dhan Data API'
+                    : 'Replay Sim'}
             </span>
             <span
               className={`h-1.5 w-1.5 rounded-full ${
@@ -402,7 +404,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.4.0'}`}
+                  : `v${updateInfo?.currentVersion || '1.5.0'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.5.0',
+    date: '30 Dec 2026',
+    highlights: [
+      'LIVE ZERODHA KITE MCP CONNECTED: zero-delay real-time NSE NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY & BSE SENSEX spot, historical candles, and full Option Chain with real OI',
+      'Kite MCP is now the default live feed (reuses your authenticated Kite MCP session automatically)',
+      'Chart baselines now plot real top Call OI resistance walls & top Put OI support walls from live Kite OI (no more colliding fake lines!)',
+    ],
+  },
+  {
     version: '1.4.0',
     date: '29 Dec 2026',
     highlights: [

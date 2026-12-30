@@ -122,14 +122,15 @@ export function useMarketFeed(
     ]);
   }, []);
 
-  // Fetch REAL Option Chain from NSE India MCP or DhanHQ v2 API
+  // Fetch REAL Option Chain from Kite MCP (zero-delay), DhanHQ v2, or NSE MCP
   const fetchLiveOptionChain = useCallback(async () => {
-    const endpoint =
-      sourceMode === 'dhan'
-        ? `/api/dhan/option-chain?symbol=${encodeURIComponent(symbolCode)}`
-        : `/api/nse/option-chain?symbol=${encodeURIComponent(symbolCode)}`;
-
     if (sourceMode === 'sim') return null;
+    const endpoint =
+      sourceMode === 'kite'
+        ? `/api/kite/option-chain?symbol=${encodeURIComponent(symbolCode)}`
+        : sourceMode === 'dhan'
+          ? `/api/dhan/option-chain?symbol=${encodeURIComponent(symbolCode)}`
+          : `/api/nse/option-chain?symbol=${encodeURIComponent(symbolCode)}`;
 
     try {
       const res = await fetch(endpoint);
@@ -138,7 +139,12 @@ export function useMarketFeed(
       if (json?.ok && json?.normalized?.optionChain?.length) {
         return {
           ...json.normalized,
-          source: json.source === 'dhan-data-api' ? 'LIVE · DHAN v2' : 'LIVE · NSE MCP',
+          source:
+            json.source === 'kite-mcp'
+              ? 'LIVE · KITE MCP'
+              : json.source === 'dhan-data-api'
+                ? 'LIVE · DHAN v2'
+                : 'LIVE · NSE MCP',
         } as {
           spot: number;
           expiry: string;
@@ -164,10 +170,13 @@ export function useMarketFeed(
     abortRef.current = controller;
 
     const info = findSymbol(symbolCode);
+    const chartUrl =
+      sourceMode === 'kite'
+        ? `/api/kite/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`
+        : `/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`;
+
     const [chartRes, ocData] = await Promise.all([
-      fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
-        signal: controller.signal,
-      })
+      fetch(chartUrl, { signal: controller.signal })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
       fetchLiveOptionChain(),
@@ -202,6 +211,35 @@ export function useMarketFeed(
     const change = Number((realSpot - realPrevClose).toFixed(2));
     const changePct = Number(((change / Math.max(1, realPrevClose)) * 100).toFixed(2));
 
+    // Replace fake colliding baselines with REAL top Call OI (resistance) & Put OI (support) walls when live option chain is connected
+    let liveBaselines = freshSnap.baselines;
+    if (ocData?.optionChain?.length) {
+      const topCalls = [...ocData.optionChain].sort((a, b) => b.callOI - a.callOI).slice(0, 2);
+      const topPuts = [...ocData.optionChain].sort((a, b) => b.putOI - a.putOI).slice(0, 2);
+      liveBaselines = [
+        ...topCalls.map((r, idx) => ({
+          id: `live-ce-${r.strike}`,
+          price: r.strike,
+          side: 'SELL' as const,
+          label: `CE Wall (${(r.callOI / 100000).toFixed(1)}L)`,
+          strike: r.strike,
+          state: idx === 0 ? ('GIVEN' as const) : ('EXECUTING' as const),
+          lots: Math.round(r.callOI / 1000),
+          timestamp: nowIST().slice(0, 5),
+        })),
+        ...topPuts.map((r, idx) => ({
+          id: `live-pe-${r.strike}`,
+          price: r.strike,
+          side: 'BUY' as const,
+          label: `PE Wall (${(r.putOI / 100000).toFixed(1)}L)`,
+          strike: r.strike,
+          state: idx === 0 ? ('GIVEN' as const) : ('EXECUTING' as const),
+          lots: Math.round(r.putOI / 1000),
+          timestamp: nowIST().slice(0, 5),
+        })),
+      ];
+    }
+
     setSnapshot({
       ...freshSnap,
       spot: realSpot,
@@ -209,6 +247,7 @@ export function useMarketFeed(
       change,
       changePct,
       candles: chartRes?.candles?.length ? enrichRealCandles(chartRes.candles, timeframe) : freshSnap.candles,
+      baselines: liveBaselines,
       optionChain: ocData?.optionChain?.length ? ocData.optionChain : freshSnap.optionChain,
       pcr: ocData ? ocData.pcr : freshSnap.pcr,
       totalCallOI: ocData ? ocData.totalCallOI : freshSnap.totalCallOI,

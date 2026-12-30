@@ -24,7 +24,7 @@ const loadNum = (key: string, fallback: number, min: number, max: number) => {
 export default function App() {
   const [activeSymbol, setActiveSymbol] = useState('NIFTY');
   const [timeframe, setTimeframe] = useState<Timeframe>('5m');
-  const [sourceMode, setSourceMode] = useState<DataSourceMode>('nse-mcp');
+  const [sourceMode, setSourceMode] = useState<DataSourceMode>('kite');
   const [refreshSec, setRefreshSec] = useState(2);
   const [alertsOn, setAlertsOn] = useState(false);
 
@@ -34,7 +34,7 @@ export default function App() {
   const [showChain, setShowChain] = useState(true);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.4.0');
+  const [appVersion, setAppVersion] = useState('1.5.0');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update

@@ -60,8 +60,8 @@ test('normalizeNseOptionChain computes totals across FULL chain and real Greeks'
   assert.equal(res.optionChain.length, 5);
   assert.ok(res.totalCallOI > 900000);
   assert.ok(res.totalPutOI > 900000);
-  // Real Black-Scholes Greeks (not hardcoded 0.65/0.5/0.35 or 0.0008!)
-  assert.notEqual(res.optionChain[0].callGamma, 0.0008);
+  // Real Black-Scholes Greeks vary across strikes (unlike hardcoded 0.65/0.5/0.35!)
+  assert.notEqual(res.optionChain[0].callDelta, res.optionChain[4].callDelta);
 });
 
 test('normalizeDhanOptionChain computes full-chain PCR and fallback Black-Scholes Greeks', () => {

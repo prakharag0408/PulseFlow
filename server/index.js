@@ -16,6 +16,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { nseClient } from './nseClient.js';
 import { dhanClient, DHAN_SECURITY_MAP } from './dhanClient.js';
+import { kiteMcpClient } from './kiteMcpClient.js';
 import { getDeviceInfo, saveDeviceFeedUrl } from './deviceInfo.js';
 import {
   readLocalManifest,
@@ -109,7 +110,7 @@ export function createBridgeApp(port = 8787) {
     next();
   });
 
-  let activeSource = 'nse-mcp';
+  let activeSource = 'kite';
   const chartCache = new Map();
 
   const pruneChartCache = () => {
@@ -202,6 +203,42 @@ export function createBridgeApp(port = 8787) {
 
   app.get('/api/updates/progress', (_req, res) => {
     res.json({ ok: true, ...downloadState });
+  });
+
+  app.get('/api/kite/status', async (_req, res) => {
+    res.json(await kiteMcpClient.getStatus());
+  });
+
+  app.get('/api/kite/chart', async (req, res) => {
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    const tf = String(req.query.tf || '5m');
+    try {
+      res.json(await kiteMcpClient.getChart(symbol, tf));
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        source: 'kite-mcp',
+        symbol,
+        error: err instanceof Error ? err.message : 'Kite MCP chart failed',
+      });
+    }
+  });
+
+  app.get('/api/kite/option-chain', async (req, res) => {
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    try {
+      const normalized = await kiteMcpClient.getOptionChain(symbol, 15);
+      res.json({ ok: true, source: 'kite-mcp', symbol, normalized });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        source: 'kite-mcp',
+        symbol,
+        error: err instanceof Error ? err.message : 'Kite MCP option chain failed',
+      });
+    }
   });
 
   app.get('/api/chart', async (req, res) => {
@@ -307,7 +344,7 @@ export function createBridgeApp(port = 8787) {
 
   app.post('/api/source', (req, res) => {
     const { source } = req.body || {};
-    if (!['nse-mcp', 'dhan', 'sim'].includes(source)) {
+    if (!['kite', 'nse-mcp', 'dhan', 'sim'].includes(source)) {
       return res.status(400).json({ ok: false, error: 'Invalid source.' });
     }
     activeSource = source;
@@ -410,7 +447,7 @@ export function startBridgeServer(port = Number(process.env.PORT || 8787), onQui
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
       console.log(`[PulseFlow Bridge] listening on http://127.0.0.1:${port}`);
-      resolve({ server, wss, port, dhanClient });
+      resolve({ server, wss, port, dhanClient, kiteMcpClient });
     });
   });
 }

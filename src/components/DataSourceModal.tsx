@@ -113,12 +113,17 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
 
         <div className="p-4 space-y-4 text-xs">
           {/* Source mode cards */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {[
+              {
+                id: 'kite' as const,
+                title: 'Kite MCP (Live)',
+                desc: 'Zero-delay live NSE & BSE SENSEX quotes, candles & OI',
+              },
               {
                 id: 'nse-mcp' as const,
                 title: 'NSE India MCP',
-                desc: 'Live option chain via local NSE MCP bridge',
+                desc: 'Public NSE option chain bridge (may timeout)',
               },
               {
                 id: 'dhan' as const,
