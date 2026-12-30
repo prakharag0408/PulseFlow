@@ -296,8 +296,8 @@ export default function App() {
         <div>
           <div
             ref={splitContainerRef}
-            className="relative flex flex-col gap-3 lg:flex-row lg:gap-0 items-stretch"
-            style={{ height: `${chartRowHeight}px` }}
+            className="relative flex flex-col gap-3 lg:flex-row lg:gap-0 items-stretch lg:h-[var(--row-h)]"
+            style={{ '--row-h': `${chartRowHeight}px` } as React.CSSProperties}
           >
             {dockDragging && (
               <div className="pointer-events-auto absolute inset-0 z-40 grid grid-cols-2 gap-3 p-1">

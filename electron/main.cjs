@@ -35,11 +35,13 @@ async function createWindow() {
     return;
   }
 
+  const { screen } = require('electron');
+  const { width: scrW, height: scrH } = screen.getPrimaryDisplay().workAreaSize;
   mainWindow = new BrowserWindow({
-    width: 1460,
-    height: 900,
-    minWidth: 1120,
-    minHeight: 720,
+    width: Math.min(1460, scrW),
+    height: Math.min(900, scrH),
+    minWidth: 480,
+    minHeight: 360,
     title: 'PulseFlow — Live Option Chain & Writer Terminal',
     backgroundColor: '#090d12',
     autoHideMenuBar: true,

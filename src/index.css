@@ -25,6 +25,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow-x: hidden;
   background-color: var(--bg-obsidian);
   color: #e2e8f0;
   font-family: var(--font-sans);
