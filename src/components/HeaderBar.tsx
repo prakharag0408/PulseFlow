@@ -404,7 +404,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.5.0'}`}
+                  : `v${updateInfo?.currentVersion || '1.5.1'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

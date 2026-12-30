@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.5.1',
+    date: '30 Dec 2026',
+    highlights: [
+      'FIXED SENSEX Max Pain & PCR bug: Kite MCP option_chain pagination now loads ALL 268+ strikes instead of stopping at 76,500 (SENSEX Max Pain 82,800 & PCR 1.29 now match live market!)',
+      'Banner now displays real live INDIA VIX from Kite MCP and computes momentum regime & bias directly from live PCR',
+      'Call & Put Writers cards now show real top-OI strikes, live lot counts, live LTP, volume & pressure status (no fake +49.02Cr placeholders)',
+    ],
+  },
+  {
     version: '1.5.0',
     date: '30 Dec 2026',
     highlights: [

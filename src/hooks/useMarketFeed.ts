@@ -148,6 +148,7 @@ export function useMarketFeed(
         } as {
           spot: number;
           expiry: string;
+          vix?: number;
           pcr: number;
           totalCallOI: number;
           totalPutOI: number;
@@ -211,33 +212,114 @@ export function useMarketFeed(
     const change = Number((realSpot - realPrevClose).toFixed(2));
     const changePct = Number(((change / Math.max(1, realPrevClose)) * 100).toFixed(2));
 
-    // Replace fake colliding baselines with REAL top Call OI (resistance) & Put OI (support) walls when live option chain is connected
+    // Replace fake colliding baselines & fake writer cards with REAL top Call OI & Put OI strikes when live option chain is connected
     let liveBaselines = freshSnap.baselines;
+    let liveCallWriters = freshSnap.callWriters;
+    let livePutWriters = freshSnap.putWriters;
+    let liveBias = freshSnap.biasScore;
+    let liveRegime = freshSnap.regime;
+    let liveSubtitle = freshSnap.regimeSubtitle;
+
     if (ocData?.optionChain?.length) {
-      const topCalls = [...ocData.optionChain].sort((a, b) => b.callOI - a.callOI).slice(0, 2);
-      const topPuts = [...ocData.optionChain].sort((a, b) => b.putOI - a.putOI).slice(0, 2);
+      const topCalls = [...ocData.optionChain].sort((a, b) => b.callOI - a.callOI).slice(0, 4);
+      const topPuts = [...ocData.optionChain].sort((a, b) => b.putOI - a.putOI).slice(0, 4);
+      const stamp = nowIST().slice(0, 5);
+
       liveBaselines = [
-        ...topCalls.map((r, idx) => ({
+        ...topCalls.slice(0, 2).map((r, idx) => ({
           id: `live-ce-${r.strike}`,
           price: r.strike,
           side: 'SELL' as const,
           label: `CE Wall (${(r.callOI / 100000).toFixed(1)}L)`,
           strike: r.strike,
           state: idx === 0 ? ('GIVEN' as const) : ('EXECUTING' as const),
-          lots: Math.round(r.callOI / 1000),
-          timestamp: nowIST().slice(0, 5),
+          lots: Math.round(r.callOI / Math.max(1, info.lotSize)),
+          timestamp: stamp,
         })),
-        ...topPuts.map((r, idx) => ({
+        ...topPuts.slice(0, 2).map((r, idx) => ({
           id: `live-pe-${r.strike}`,
           price: r.strike,
           side: 'BUY' as const,
           label: `PE Wall (${(r.putOI / 100000).toFixed(1)}L)`,
           strike: r.strike,
           state: idx === 0 ? ('GIVEN' as const) : ('EXECUTING' as const),
-          lots: Math.round(r.putOI / 1000),
-          timestamp: nowIST().slice(0, 5),
+          lots: Math.round(r.putOI / Math.max(1, info.lotSize)),
+          timestamp: stamp,
         })),
       ];
+
+      const moneynessOf = (strike: number, side: 'CE' | 'PE') => {
+        const steps = Math.round((realSpot - strike) / info.strikeStep);
+        if (steps === 0) return 'ATM';
+        if (side === 'CE') return steps > 0 ? `ITM ${steps}` : `OTM ${Math.abs(steps)}`;
+        return steps < 0 ? `ITM ${Math.abs(steps)}` : `OTM ${steps}`;
+      };
+
+      liveCallWriters = topCalls.map((r, i) => {
+        const lotsK = Number((r.callOI / Math.max(1, info.lotSize) / 1000).toFixed(1));
+        const isTrapped = realSpot > r.strike;
+        return {
+          id: `live-cw-${r.strike}`,
+          strike: r.strike,
+          side: 'CE' as const,
+          moneyness: moneynessOf(r.strike, 'CE'),
+          status: isTrapped ? ('TRAPPED' as const) : ('AUR LIKH RAHA' as const),
+          initialLots: lotsK,
+          remainingLots: lotsK,
+          entryPrice: r.callLTP,
+          currentPrice: r.callLTP,
+          pnlCrore: 0,
+          enteredAt: stamp,
+          spotAtEntry: Math.round(realSpot),
+          minutesAgo: i,
+          theoryKey: isTrapped ? 'trapped_call' : 'fresh_call_writing',
+          theoryTitle: isTrapped ? 'Call Writers Under Pressure (Spot > Strike)' : 'Call Resistance Wall (High Live OI)',
+          theorySummary: `Live OI: ${(r.callOI / 100000).toFixed(2)}L | Volume: ${(r.callVol / 100000).toFixed(2)}L | LTP: ${r.callLTP.toFixed(2)} | Strike PCR: ${r.strikePCR.toFixed(2)}.`,
+        };
+      });
+
+      livePutWriters = topPuts.map((r, i) => {
+        const lotsK = Number((r.putOI / Math.max(1, info.lotSize) / 1000).toFixed(1));
+        const isTrapped = realSpot < r.strike;
+        return {
+          id: `live-pw-${r.strike}`,
+          strike: r.strike,
+          side: 'PE' as const,
+          moneyness: moneynessOf(r.strike, 'PE'),
+          status: isTrapped ? ('TRAPPED' as const) : ('AUR LIKH RAHA' as const),
+          initialLots: lotsK,
+          remainingLots: lotsK,
+          entryPrice: r.putLTP,
+          currentPrice: r.putLTP,
+          pnlCrore: 0,
+          enteredAt: stamp,
+          spotAtEntry: Math.round(realSpot),
+          minutesAgo: i,
+          theoryKey: isTrapped ? 'trapped_put' : 'fresh_put_writing',
+          theoryTitle: isTrapped ? 'Put Writers Under Pressure (Spot < Strike)' : 'Put Support Wall (High Live OI)',
+          theorySummary: `Live OI: ${(r.putOI / 100000).toFixed(2)}L | Volume: ${(r.putVol / 100000).toFixed(2)}L | LTP: ${r.putLTP.toFixed(2)} | Strike PCR: ${r.strikePCR.toFixed(2)}.`,
+        };
+      });
+
+      // Compute real biasScore & regime directly from live PCR
+      const pcr = ocData.pcr;
+      liveBias = Math.max(-0.9, Math.min(0.9, Number(((pcr - 1) * 1.4).toFixed(2))));
+      if (pcr >= 1.25) {
+        liveRegime = 'STRONG BULLISH';
+        liveSubtitle = `live PCR ${pcr.toFixed(2)} — put writers dominating support`;
+      } else if (pcr >= 1.05) {
+        liveRegime = 'MILD BULLISH';
+        liveSubtitle = `live PCR ${pcr.toFixed(2)} — net OI leaning toward puts`;
+      } else if (pcr <= 0.7) {
+        liveRegime = 'STRONG BEARISH';
+        liveSubtitle = `live PCR ${pcr.toFixed(2)} — call writers dominating resistance`;
+      } else if (pcr <= 0.85) {
+        liveRegime = 'MILD BEARISH';
+        liveSubtitle = `live PCR ${pcr.toFixed(2)} — net OI leaning toward calls`;
+      } else {
+        liveRegime = 'BALANCED';
+        liveSubtitle = `live PCR ${pcr.toFixed(2)} — balanced OI around ATM`;
+      }
     }
 
     setSnapshot({
@@ -246,8 +328,24 @@ export function useMarketFeed(
       prevClose: realPrevClose,
       change,
       changePct,
+      vix: ocData?.vix && ocData.vix > 0 ? ocData.vix : freshSnap.vix,
+      biasScore: liveBias,
+      regime: liveRegime,
+      regimeSubtitle: liveSubtitle,
       candles: chartRes?.candles?.length ? enrichRealCandles(chartRes.candles, timeframe) : freshSnap.candles,
       baselines: liveBaselines,
+      callWriters: liveCallWriters,
+      putWriters: livePutWriters,
+      callSummary: {
+        entered: liveCallWriters.length,
+        trapped: liveCallWriters.filter((w) => w.status === 'TRAPPED').length,
+        exited: 0,
+      },
+      putSummary: {
+        entered: livePutWriters.length,
+        trapped: livePutWriters.filter((w) => w.status === 'TRAPPED').length,
+        exited: 0,
+      },
       optionChain: ocData?.optionChain?.length ? ocData.optionChain : freshSnap.optionChain,
       pcr: ocData ? ocData.pcr : freshSnap.pcr,
       totalCallOI: ocData ? ocData.totalCallOI : freshSnap.totalCallOI,

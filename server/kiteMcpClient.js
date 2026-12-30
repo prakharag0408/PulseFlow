@@ -238,18 +238,39 @@ export class KiteMcpClient {
     if (cached) return cached;
 
     const spec = this.getSpec(symbol);
-    const [spotQuoteRes, ocRes] = await Promise.all([
-      this.callTool('market', { mode: 'quote', instruments: [spec.id] }),
-      this.callTool('market', { mode: 'option_chain', underlying: spec.underlying, exchange: spec.exch, limit: 120 }),
-    ]);
-
+    // Fetch spot quote + INDIA VIX + ALL option chain pages (fixes SENSEX pagination stopping at 76500!)
+    const spotQuoteRes = await this.callTool('market', { mode: 'quote', instruments: [spec.id, 'NSE:INDIA VIX'] });
     const spotQuote = spotQuoteRes?.data?.[spec.id];
+    const vixQuote = spotQuoteRes?.data?.['NSE:INDIA VIX'];
     const spot = Number(spotQuote?.last_price || 0);
-    const strikes = Array.isArray(ocRes?.data?.strikes) ? ocRes.data.strikes : [];
-    const expiry = ocRes?.data?.expiry || '';
-    if (!strikes.length || !spot) throw new Error(`Kite option chain empty for ${symbol}`);
+    if (!spot) throw new Error(`Kite spot quote missing for ${spec.id}`);
 
-    // Pick strikes around ATM for live quote enrichment (keeps payload fast & exact)
+    const strikes = [];
+    let expiry = '';
+    let snapshot;
+    let from = 0;
+    const pageLimit = 200;
+    for (let page = 0; page < 5; page++) {
+      const args = {
+        mode: 'option_chain',
+        underlying: spec.underlying,
+        exchange: spec.exch,
+        from,
+        limit: pageLimit,
+      };
+      if (snapshot) args.snapshot = snapshot;
+      const ocRes = await this.callTool('market', args);
+      if (!expiry) expiry = ocRes?.data?.expiry || '';
+      if (!snapshot && ocRes?.meta?.catalog_revision) snapshot = ocRes.meta.catalog_revision;
+      const pageStrikes = Array.isArray(ocRes?.data?.strikes) ? ocRes.data.strikes : [];
+      strikes.push(...pageStrikes);
+      if (!ocRes?.pagination?.has_more || !pageStrikes.length) break;
+      from += pageStrikes.length;
+    }
+
+    if (!strikes.length) throw new Error(`Kite option chain empty for ${symbol}`);
+
+    // Find true ATM strike across ALL fetched strikes
     let atmIdx = 0;
     let minDiff = Infinity;
     strikes.forEach((s, i) => {
@@ -260,8 +281,9 @@ export class KiteMcpClient {
       }
     });
 
-    const calcStart = Math.max(0, atmIdx - 18);
-    const calcSlice = strikes.slice(calcStart, atmIdx + 19);
+    // Enrich ±20 strikes around true ATM (41 strikes × 2 = 82 instruments — well within Kite's 500/call limit!)
+    const calcStart = Math.max(0, atmIdx - 20);
+    const calcSlice = strikes.slice(calcStart, atmIdx + 21);
     const ids = [];
     calcSlice.forEach((s) => {
       if (s.call?.id) ids.push(s.call.id);
@@ -301,7 +323,7 @@ export class KiteMcpClient {
         callGamma: ceG.gamma,
         callTheta: ceG.callTheta,
         callVega: ceG.vega,
-        callSignal: 'NEUTRAL',
+        callSignal: callOI > 0 ? 'WRITING' : 'NEUTRAL',
         putLTP: Number(Number(peQ.last_price || 0).toFixed(2)),
         putIV: 14.0,
         putVol: Number(peQ.volume || 0),
@@ -311,7 +333,7 @@ export class KiteMcpClient {
         putGamma: peG.gamma,
         putTheta: peG.putTheta,
         putVega: peG.vega,
-        putSignal: 'NEUTRAL',
+        putSignal: putOI > 0 ? 'WRITING' : 'NEUTRAL',
         strikePCR: Number((putOI / Math.max(1, callOI)).toFixed(2)),
       };
     });
@@ -326,12 +348,14 @@ export class KiteMcpClient {
     const payload = {
       spot,
       expiry,
+      vix: Number(vixQuote?.last_price || 0),
       timestamp: spotQuote?.timestamp || new Date().toISOString(),
       pcr: Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2)),
       totalCallOI,
       totalPutOI,
       maxPain,
       fullStrikeCount: fullRows.length,
+      totalStrikesInCatalog: strikes.length,
       optionChain: fullRows.slice(dispStart, dispStart + strikeCount),
     };
     this.setCached(key, payload);
