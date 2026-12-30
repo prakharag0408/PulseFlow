@@ -79,6 +79,8 @@ export interface WriterCard {
   enteredAt: string; // e.g. "09:54"
   spotAtEntry: number;
   minutesAgo: number;
+  breakeven?: number;
+  distancePts?: number;
   theoryKey: string;
   theoryTitle: string;
   theorySummary: string;

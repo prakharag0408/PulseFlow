@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { compareSemver, isValidSemver, isValidSymbol, calcGreeks, computeMaxPain } from '../server/quant.js';
 import { normalizeNseOptionChain, normalizeDhanOptionChain } from '../server/optionChainNormalizer.js';
 import { sanitizeField } from '../server/updateService.js';
+import { parseBanCsv, parseLotsCsv } from '../server/fnoService.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -79,4 +80,28 @@ test('normalizeDhanOptionChain computes full-chain PCR and fallback Black-Schole
   assert.equal(res.totalPutOI, 6000);
   assert.equal(res.pcr, 0.86);
   assert.notEqual(res.optionChain[1].callGamma, 0.0008);
+});
+
+test('parseBanCsv extracts trade date and banned F&O symbols', () => {
+  const csv = 'Securities in Ban For Trade Date 30-DEC-2026:\n1,SAIL\n2,PNB\n';
+  const res = parseBanCsv(csv);
+  assert.equal(res.tradeDate, '30-DEC-2026');
+  assert.deepEqual(res.symbols, ['SAIL', 'PNB']);
+});
+
+test('parseLotsCsv extracts indices and individual F&O stocks with lot sizes', () => {
+  const csv = [
+    'UNDERLYING,SYMBOL,JAN-27',
+    'NIFTY 50,NIFTY,65',
+    'Derivatives on Individual Securities,Symbol,JAN-27',
+    'STEEL AUTHORITY OF INDIA,SAIL,4000',
+    'RELIANCE INDUSTRIES,RELIANCE,500',
+  ].join('\n');
+  const items = parseLotsCsv(csv);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].category, 'INDEX');
+  assert.equal(items[0].lotSize, 65);
+  assert.equal(items[1].symbol, 'SAIL');
+  assert.equal(items[1].category, 'STOCK');
+  assert.equal(items[1].lotSize, 4000);
 });

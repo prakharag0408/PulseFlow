@@ -17,6 +17,7 @@ import fs from 'fs';
 import { nseClient } from './nseClient.js';
 import { dhanClient, DHAN_SECURITY_MAP } from './dhanClient.js';
 import { kiteMcpClient } from './kiteMcpClient.js';
+import { getFnoCatalog } from './fnoService.js';
 import { getDeviceInfo, saveDeviceFeedUrl } from './deviceInfo.js';
 import {
   readLocalManifest,
@@ -203,6 +204,14 @@ export function createBridgeApp(port = 8787) {
 
   app.get('/api/updates/progress', (_req, res) => {
     res.json({ ok: true, ...downloadState });
+  });
+
+  app.get('/api/fno/catalog', async (_req, res) => {
+    try {
+      res.json(await getFnoCatalog());
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'F&O catalog failed' });
+    }
   });
 
   app.get('/api/kite/status', async (_req, res) => {

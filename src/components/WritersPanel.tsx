@@ -82,11 +82,15 @@ const WriterCardItem: React.FC<{ card: WriterCard }> = ({ card }) => {
         </span>
       </div>
 
-      {/* Seen timestamp & spot */}
-      <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+      {/* Seen timestamp, breakeven buffer & spot */}
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 font-mono">
         <span>
-          tracked {card.enteredAt} (spot {card.spotAtEntry.toLocaleString('en-IN')}) ·{' '}
-          {card.minutesAgo}m
+          {card.breakeven !== undefined && (
+            <span className={card.distancePts !== undefined && card.distancePts < 0 ? 'text-rose-400 font-semibold mr-2' : 'text-cyan-300/90 mr-2'}>
+              BE {card.breakeven.toFixed(0)} ({card.distancePts !== undefined && card.distancePts >= 0 ? `+${card.distancePts}` : card.distancePts})
+            </span>
+          )}
+          tracked {card.enteredAt} · {card.minutesAgo}m
         </span>
         <span className="inline-flex items-center gap-0.5 text-cyan-400/80">
           <Info className="h-2.5 w-2.5" /> theory

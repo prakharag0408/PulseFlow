@@ -254,9 +254,24 @@ export const PRIMARY_TABS = ['NIFTY', 'SENSEX', 'BANKNIFTY', 'FINNIFTY', 'MIDCPN
 
 export function findSymbol(code: string): SymbolInfo {
   const upper = code.toUpperCase();
-  const base = SYMBOLS.find((s) => s.symbol === upper) || SYMBOLS[0];
+  const base = SYMBOLS.find((s) => s.symbol === upper);
+  if (base) {
+    return {
+      ...base,
+      expiryLabel: getNextExpiryLabel(base.symbol, base.exchange),
+    };
+  }
+  // Support any of the 220+ NSE F&O stocks loaded dynamically from /api/fno/catalog
   return {
-    ...base,
-    expiryLabel: getNextExpiryLabel(base.symbol, base.exchange),
+    symbol: upper,
+    displayName: upper,
+    exchange: 'NSE',
+    tvSymbol: `NSE:${upper}`,
+    category: 'STOCK',
+    basePrice: 1000,
+    strikeStep: 10,
+    lotSize: 100,
+    expiryLabel: getNextExpiryLabel(upper, 'NSE'),
+    volatility: 0.28,
   };
 }

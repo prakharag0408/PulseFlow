@@ -291,7 +291,11 @@ export function useMarketFeed(
 
         // Writer P&L = (today's Open LTP - live LTP) * live OI contracts (in ₹ Crores)
         const pnlCrore = Number((((openLtp - ltp) * oi) / 10_000_000).toFixed(2));
-        const isTrapped = (side === 'CE' ? realSpot > r.strike : realSpot < r.strike) || pnlCrore < -0.5;
+        // Precise breakeven for option sellers (CE: strike + LTP, PE: strike - LTP)
+        const breakeven = Number((side === 'CE' ? r.strike + ltp : r.strike - ltp).toFixed(1));
+        const distancePts = Number((side === 'CE' ? breakeven - realSpot : realSpot - breakeven).toFixed(0));
+        // True trap = spot has breached the seller's BREAKEVEN or intraday loss > 0.5 Cr
+        const isTrapped = distancePts < 0 || pnlCrore < -0.5;
         const status = isTrapped
           ? ('TRAPPED' as const)
           : oiUnwindPct >= 5
@@ -310,6 +314,8 @@ export function useMarketFeed(
           entryPrice: openLtp,
           currentPrice: ltp,
           pnlCrore,
+          breakeven,
+          distancePts,
           enteredAt: rec.firstSeenLabel,
           spotAtEntry: rec.spotAtFirstSeen,
           minutesAgo: rec.mins,
@@ -317,9 +323,9 @@ export function useMarketFeed(
             ? side === 'CE' ? 'trapped_call' : 'trapped_put'
             : side === 'CE' ? 'fresh_call_writing' : 'fresh_put_writing',
           theoryTitle: isTrapped
-            ? `${side} Writers Under Pressure`
+            ? `${side} Writers Trapped (BE ${breakeven.toFixed(1)} breached)`
             : side === 'CE' ? 'Call Resistance Wall (High Live OI)' : 'Put Support Wall (High Live OI)',
-          theorySummary: `Live OI: ${(oi / 100000).toFixed(2)}L | Vol: ${(vol / 100000).toFixed(2)}L | Day Open: ${openLtp.toFixed(2)} → Live: ${ltp.toFixed(2)} | Strike PCR: ${r.strikePCR.toFixed(2)}.`,
+          theorySummary: `Live OI: ${(oi / 100000).toFixed(2)}L | Vol: ${(vol / 100000).toFixed(2)}L | Breakeven: ${breakeven.toFixed(1)} (${distancePts >= 0 ? `${distancePts} pts buffer` : `${Math.abs(distancePts)} pts ITM breach`}) | Day Open: ${openLtp.toFixed(2)} → Live: ${ltp.toFixed(2)}.`,
         };
       };
 

@@ -55,10 +55,25 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingPct, setUpdatingPct] = useState<number | null>(null);
+  const [fnoStocks, setFnoStocks] = useState<Array<{ symbol: string; displayName: string; exchange: 'NSE'; lotSize: number; category: 'INDEX' | 'STOCK' }>>([]);
+  const [bannedSymbols, setBannedSymbols] = useState<Set<string>>(new Set());
+  const [banDate, setBanDate] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
   const pollerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch('/api/fno/catalog');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data?.items)) setFnoStocks(data.items);
+        if (Array.isArray(data?.banned)) setBannedSymbols(new Set(data.banned.map((s: string) => s.toUpperCase())));
+        if (data?.tradeDate) setBanDate(data.tradeDate);
+      } catch {
+        // fallback to built-in SYMBOLS list
+      }
+    })();
     return () => {
       if (pollerRef.current != null) window.clearInterval(pollerRef.current);
     };
@@ -113,11 +128,32 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     return () => document.removeEventListener('mousedown', handleClick);
   }, []);
 
-  const filteredSymbols = SYMBOLS.filter(
+  // Merge built-in symbols with ALL 220+ live NSE F&O stocks from /api/fno/catalog
+  const mergedSymbols = React.useMemo(() => {
+    const map = new Map<string, { symbol: string; displayName: string; exchange: string; lotSize: number; basePrice?: number }>();
+    for (const s of SYMBOLS) {
+      map.set(s.symbol, { symbol: s.symbol, displayName: s.displayName, exchange: s.exchange, lotSize: s.lotSize, basePrice: s.basePrice });
+    }
+    for (const f of fnoStocks) {
+      const existing = map.get(f.symbol);
+      map.set(f.symbol, {
+        symbol: f.symbol,
+        displayName: f.displayName,
+        exchange: f.exchange,
+        lotSize: f.lotSize,
+        basePrice: existing?.basePrice,
+      });
+    }
+    return [...map.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
+  }, [fnoStocks]);
+
+  const filteredSymbols = mergedSymbols.filter(
     (s) =>
       s.symbol.toLowerCase().includes(query.toLowerCase()) ||
       s.displayName.toLowerCase().includes(query.toLowerCase())
   );
+
+  const isActiveBanned = bannedSymbols.has(activeSymbol.toUpperCase());
 
   const isPos = snapshot.change >= 0;
   const session = getMarketSessionStatus(snapshot.symbol.exchange);
@@ -186,34 +222,41 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     />
                   </div>
                   <div className="max-h-64 overflow-y-auto space-y-0.5">
-                    {filteredSymbols.map((s) => (
-                      <button
-                        key={s.symbol}
-                        onClick={() => {
-                          onSelectSymbol(s.symbol);
-                          setPickerOpen(false);
-                          setQuery('');
-                        }}
-                        className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                          s.symbol === activeSymbol
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'text-slate-300 hover:bg-[#18212e]'
-                        }`}
-                      >
-                        <div>
-                          <div className="font-semibold">{s.symbol}</div>
-                          <div className="text-[10px] text-slate-400">
-                            {s.displayName} · {s.exchange}
+                    {filteredSymbols.map((s) => {
+                      const banned = bannedSymbols.has(s.symbol.toUpperCase());
+                      return (
+                        <button
+                          key={s.symbol}
+                          onClick={() => {
+                            onSelectSymbol(s.symbol);
+                            setPickerOpen(false);
+                            setQuery('');
+                          }}
+                          className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                            s.symbol === activeSymbol
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'text-slate-300 hover:bg-[#18212e]'
+                          }`}
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              <span>{s.symbol}</span>
+                              {banned && (
+                                <span className="rounded bg-rose-500/20 border border-rose-500/45 px-1 py-px text-[8.5px] font-bold text-rose-300">
+                                  F&amp;O BAN
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-[10px] text-slate-400">
+                              {s.displayName} · {s.exchange}
+                            </div>
                           </div>
-                        </div>
-                        <div className="text-right font-mono tabular-nums">
-                          <div className="text-[11px]">
-                            {s.basePrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          <div className="shrink-0 text-right font-mono tabular-nums">
+                            <div className="text-[10px] text-slate-400">lot {s.lotSize}</div>
                           </div>
-                          <div className="text-[10px] text-slate-500">lot {s.lotSize}</div>
-                        </div>
-                      </button>
-                    ))}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -266,6 +309,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? `chain live · ${Math.max(10, Math.round(snapshot.refreshSeconds * 2.5))}s`
                 : 'frozen · EOD'}
           </span>
+          {isActiveBanned && (
+            <span
+              title={`NSE F&O Ban active for ${activeSymbol}${banDate ? ` (${banDate})` : ''} — fresh F&O positions are barred; only squaring off is allowed.`}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-500/55 bg-rose-500/20 px-2.5 py-0.5 text-[10.5px] font-bold text-rose-200"
+            >
+              ⛔ F&amp;O BAN
+            </span>
+          )}
           <span
             title={`${session.exchange} session: ${session.hoursLabel}`}
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${
@@ -404,7 +455,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.5.3'}`}
+                  : `v${updateInfo?.currentVersion || '1.6.0'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

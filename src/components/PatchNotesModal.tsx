@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.6.0',
+    date: '30 Dec 2026',
+    highlights: [
+      'ALL 220+ NSE F&O stocks loaded live from official NSE fo_mktlots.csv with real lot sizes across every connector',
+      'Live F&O BAN detection from official NSE fo_secban.csv: shows red F&O BAN badge in stock picker and alert pill in header when viewing a banned stock (e.g. SAIL)',
+      'Upgraded Call & Put Writer precision: shows exact seller Breakeven (BE), buffer/breach distance from spot, and flags TRAPPED only when spot actually breaches breakeven or loss > 0.5Cr',
+    ],
+  },
+  {
     version: '1.5.3',
     date: '30 Dec 2026',
     highlights: [
