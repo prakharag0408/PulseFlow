@@ -70,21 +70,23 @@ const WriterCardItem: React.FC<{ card: WriterCard }> = ({ card }) => {
         </div>
       </div>
 
-      {/* Metrics row matching screenshots */}
+      {/* Metrics row (shows real day-open → live LTP & intraday P&L) */}
       <div className="mt-1.5 font-mono text-[11px] text-slate-300 leading-relaxed tabular-nums">
-        <span className="font-semibold text-white">+{card.initialLots.toFixed(1)}k lots</span>{' '}
-        <span className="text-slate-400">(abhi {card.remainingLots.toFixed(1)}k bache)</span> @{' '}
-        {card.entryPrice.toFixed(1)} → {card.currentPrice.toFixed(1)} ·{' '}
+        <span className="font-semibold text-white">{card.remainingLots.toFixed(1)}k lots</span>
+        {card.initialLots !== card.remainingLots && (
+          <span className="text-slate-400"> (was {card.initialLots.toFixed(1)}k)</span>
+        )}{' '}
+        · open {card.entryPrice.toFixed(1)} → {card.currentPrice.toFixed(1)} ·{' '}
         <span className={isLoss ? 'text-rose-400 font-bold' : 'text-emerald-400 font-bold'}>
-          writer {formatPnL(card.pnlCrore)}
+          {formatPnL(card.pnlCrore)}
         </span>
       </div>
 
-      {/* Entry time & spot */}
+      {/* Seen timestamp & spot */}
       <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 font-mono">
         <span>
-          aaya {card.enteredAt} (spot {card.spotAtEntry.toLocaleString('en-IN')}) · {card.minutesAgo}{' '}
-          min pehle
+          tracked {card.enteredAt} (spot {card.spotAtEntry.toLocaleString('en-IN')}) ·{' '}
+          {card.minutesAgo}m
         </span>
         <span className="inline-flex items-center gap-0.5 text-cyan-400/80">
           <Info className="h-2.5 w-2.5" /> theory

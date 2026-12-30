@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.5.2',
+    date: '30 Dec 2026',
+    highlights: [
+      'FIXED Writer Cards: now tracks real intraday Day Open LTP → Live LTP from Kite MCP and calculates true Writer P&L = (Open - LTP) × OI in Cr/L (no more 141.3 → 141.3 +0.0L!)',
+      'FIXED Writer timestamps: uses real per-strike session tracking instead of fake 0m/1m/2m/3m indices',
+    ],
+  },
+  {
     version: '1.5.1',
     date: '30 Dec 2026',
     highlights: [

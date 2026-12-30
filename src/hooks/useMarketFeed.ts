@@ -114,6 +114,8 @@ export function useMarketFeed(
   alertsRef.current = alertsOn;
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  // Real per-session tracker so minutesAgo & OI changes are genuine, never fake array indices
+  const writerSessionRef = useRef<Record<string, { firstSeenMs: number; firstSeenLabel: string; spotAtFirstSeen: number; initialOI: number }>>({});
 
   const pushLog = useCallback((entry: Omit<EventLogEntry, 'id' | 'time'>) => {
     setLogs((prev) => [
@@ -255,51 +257,74 @@ export function useMarketFeed(
         return steps < 0 ? `ITM ${Math.abs(steps)}` : `OTM ${steps}`;
       };
 
-      liveCallWriters = topCalls.map((r, i) => {
-        const lotsK = Number((r.callOI / Math.max(1, info.lotSize) / 1000).toFixed(1));
-        const isTrapped = realSpot > r.strike;
-        return {
-          id: `live-cw-${r.strike}`,
-          strike: r.strike,
-          side: 'CE' as const,
-          moneyness: moneynessOf(r.strike, 'CE'),
-          status: isTrapped ? ('TRAPPED' as const) : ('AUR LIKH RAHA' as const),
-          initialLots: lotsK,
-          remainingLots: lotsK,
-          entryPrice: r.callLTP,
-          currentPrice: r.callLTP,
-          pnlCrore: 0,
-          enteredAt: stamp,
-          spotAtEntry: Math.round(realSpot),
-          minutesAgo: i,
-          theoryKey: isTrapped ? 'trapped_call' : 'fresh_call_writing',
-          theoryTitle: isTrapped ? 'Call Writers Under Pressure (Spot > Strike)' : 'Call Resistance Wall (High Live OI)',
-          theorySummary: `Live OI: ${(r.callOI / 100000).toFixed(2)}L | Volume: ${(r.callVol / 100000).toFixed(2)}L | LTP: ${r.callLTP.toFixed(2)} | Strike PCR: ${r.strikePCR.toFixed(2)}.`,
-        };
-      });
+      const trackStrike = (side: 'CE' | 'PE', strike: number, currentOI: number) => {
+        const key = `${symbolCode}:${strike}:${side}`;
+        if (!writerSessionRef.current[key]) {
+          writerSessionRef.current[key] = {
+            firstSeenMs: Date.now(),
+            firstSeenLabel: stamp,
+            spotAtFirstSeen: Math.round(realSpot),
+            initialOI: currentOI,
+          };
+        }
+        const rec = writerSessionRef.current[key];
+        const mins = Math.max(0, Math.floor((Date.now() - rec.firstSeenMs) / 60000));
+        return { ...rec, mins };
+      };
 
-      livePutWriters = topPuts.map((r, i) => {
-        const lotsK = Number((r.putOI / Math.max(1, info.lotSize) / 1000).toFixed(1));
-        const isTrapped = realSpot < r.strike;
+      const buildWriterCard = (
+        r: OptionStrikeRow & { callOpen?: number; putOpen?: number },
+        side: 'CE' | 'PE'
+      ) => {
+        const oi = side === 'CE' ? r.callOI : r.putOI;
+        const vol = side === 'CE' ? r.callVol : r.putVol;
+        const ltp = side === 'CE' ? r.callLTP : r.putLTP;
+        const openLtp = Number((side === 'CE' ? r.callOpen : r.putOpen) || ltp);
+        const rec = trackStrike(side, r.strike, oi);
+
+        const initialLotsK = Number((rec.initialOI / Math.max(1, info.lotSize) / 1000).toFixed(1));
+        const currentLotsK = Number((oi / Math.max(1, info.lotSize) / 1000).toFixed(1));
+        const oiUnwindPct =
+          rec.initialOI > 0 && oi < rec.initialOI
+            ? Math.round(((rec.initialOI - oi) / rec.initialOI) * 100)
+            : 0;
+
+        // Writer P&L = (today's Open LTP - live LTP) * live OI contracts (in ₹ Crores)
+        const pnlCrore = Number((((openLtp - ltp) * oi) / 10_000_000).toFixed(2));
+        const isTrapped = (side === 'CE' ? realSpot > r.strike : realSpot < r.strike) || pnlCrore < -0.5;
+        const status = isTrapped
+          ? ('TRAPPED' as const)
+          : oiUnwindPct >= 5
+            ? ('KAM KAR RAHA' as const)
+            : ('AUR LIKH RAHA' as const);
+
         return {
-          id: `live-pw-${r.strike}`,
+          id: `live-${side.toLowerCase()}-${r.strike}`,
           strike: r.strike,
-          side: 'PE' as const,
-          moneyness: moneynessOf(r.strike, 'PE'),
-          status: isTrapped ? ('TRAPPED' as const) : ('AUR LIKH RAHA' as const),
-          initialLots: lotsK,
-          remainingLots: lotsK,
-          entryPrice: r.putLTP,
-          currentPrice: r.putLTP,
-          pnlCrore: 0,
-          enteredAt: stamp,
-          spotAtEntry: Math.round(realSpot),
-          minutesAgo: i,
-          theoryKey: isTrapped ? 'trapped_put' : 'fresh_put_writing',
-          theoryTitle: isTrapped ? 'Put Writers Under Pressure (Spot < Strike)' : 'Put Support Wall (High Live OI)',
-          theorySummary: `Live OI: ${(r.putOI / 100000).toFixed(2)}L | Volume: ${(r.putVol / 100000).toFixed(2)}L | LTP: ${r.putLTP.toFixed(2)} | Strike PCR: ${r.strikePCR.toFixed(2)}.`,
+          side,
+          moneyness: moneynessOf(r.strike, side),
+          status,
+          unwindPct: oiUnwindPct >= 5 ? oiUnwindPct : undefined,
+          initialLots: initialLotsK,
+          remainingLots: currentLotsK,
+          entryPrice: openLtp,
+          currentPrice: ltp,
+          pnlCrore,
+          enteredAt: rec.firstSeenLabel,
+          spotAtEntry: rec.spotAtFirstSeen,
+          minutesAgo: rec.mins,
+          theoryKey: isTrapped
+            ? side === 'CE' ? 'trapped_call' : 'trapped_put'
+            : side === 'CE' ? 'fresh_call_writing' : 'fresh_put_writing',
+          theoryTitle: isTrapped
+            ? `${side} Writers Under Pressure`
+            : side === 'CE' ? 'Call Resistance Wall (High Live OI)' : 'Put Support Wall (High Live OI)',
+          theorySummary: `Live OI: ${(oi / 100000).toFixed(2)}L | Vol: ${(vol / 100000).toFixed(2)}L | Day Open: ${openLtp.toFixed(2)} → Live: ${ltp.toFixed(2)} | Strike PCR: ${r.strikePCR.toFixed(2)}.`,
         };
-      });
+      };
+
+      liveCallWriters = topCalls.map((r) => buildWriterCard(r, 'CE'));
+      livePutWriters = topPuts.map((r) => buildWriterCard(r, 'PE'));
 
       // Compute real biasScore & regime directly from live PCR
       const pcr = ocData.pcr;
