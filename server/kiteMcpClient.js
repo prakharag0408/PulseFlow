@@ -4,8 +4,23 @@
  */
 
 import { spawn } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import readline from 'readline';
 import { calcGreeks, computeMaxPain, estimateDaysToExpiry } from './quant.js';
+
+// Isolate each user's Kite MCP OAuth tokens in their own AppData folder (never shares another user's/tool's session)
+function getKiteAuthDir() {
+  const base = process.env.APPDATA || process.env.HOME || os.tmpdir();
+  const dir = path.join(base, 'PulseFlow', 'kite-auth');
+  try {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return path.join(os.tmpdir(), 'pulseflow-kite-auth');
+  }
+  return dir;
+}
 
 const SPOT_INSTRUMENT_MAP = {
   NIFTY: { id: 'NSE:NIFTY 50', token: 256265, exch: 'NFO', underlying: 'NIFTY' },
@@ -64,6 +79,7 @@ export class KiteMcpClient {
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: process.platform === 'win32',
         windowsHide: true,
+        env: { ...process.env, MCP_REMOTE_CONFIG_DIR: getKiteAuthDir() },
       });
       this.proc = proc;
 
@@ -362,6 +378,31 @@ export class KiteMcpClient {
     };
     this.setCached(key, payload);
     return payload;
+  }
+
+  async login() {
+    this.stop();
+    this.cache.clear();
+    // Starting the isolated mcp-remote process opens Zerodha Kite login in the user's browser
+    await this.ensureStarted();
+    return this.getStatus();
+  }
+
+  async logout() {
+    try {
+      if (this.ready) await this.callTool('session', { mode: 'logout' }, 5000);
+    } catch {
+      // ignore if already expired
+    }
+    this.stop();
+    this.cache.clear();
+    try {
+      const dir = getKiteAuthDir();
+      if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+    return { ok: true, connected: false, message: 'Signed out. Click Connect My Kite Account to sign in.' };
   }
 
   stop() {

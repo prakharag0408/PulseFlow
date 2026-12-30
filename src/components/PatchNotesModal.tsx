@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.5.3',
+    date: '30 Dec 2026',
+    highlights: [
+      'Isolated per-user Zerodha Kite MCP login stored in %APPDATA%\\PulseFlow\\kite-auth (never shares another user\'s or Antigravity\'s session)',
+      'Added Connect My Kite & Sign Out / Switch Account buttons inside Data Sources',
+    ],
+  },
+  {
     version: '1.5.2',
     date: '30 Dec 2026',
     highlights: [

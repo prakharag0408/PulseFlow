@@ -209,6 +209,18 @@ export function createBridgeApp(port = 8787) {
     res.json(await kiteMcpClient.getStatus());
   });
 
+  app.post('/api/kite/login', async (_req, res) => {
+    try {
+      res.json(await kiteMcpClient.login());
+    } catch (err) {
+      res.status(500).json({ ok: false, connected: false, error: err instanceof Error ? err.message : 'Kite login failed' });
+    }
+  });
+
+  app.post('/api/kite/logout', async (_req, res) => {
+    res.json(await kiteMcpClient.logout());
+  });
+
   app.get('/api/kite/chart', async (req, res) => {
     const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
     if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });

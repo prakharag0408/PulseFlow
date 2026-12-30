@@ -49,7 +49,35 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   const [persistLocal, setPersistLocal] = useState(Boolean(dhanStatus.persistLocal ?? false));
   const [busy, setBusy] = useState(false);
   const [renewing, setRenewing] = useState(false);
+  const [kiteBusy, setKiteBusy] = useState(false);
+  const [kiteMsg, setKiteMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleKiteLogin = async () => {
+    setKiteBusy(true);
+    setKiteMsg('Opening Zerodha Kite login in your browser...');
+    try {
+      const res = await fetch('/api/kite/login', { method: 'POST' });
+      const data = await res.json();
+      setKiteMsg(data?.connected ? 'Connected to your Kite account!' : data?.error || 'Complete login in browser, then try again.');
+      if (data?.connected) onChangeSource('kite');
+    } catch (err) {
+      setKiteMsg(err instanceof Error ? err.message : 'Could not start Kite login.');
+    } finally {
+      setKiteBusy(false);
+    }
+  };
+
+  const handleKiteLogout = async () => {
+    setKiteBusy(true);
+    try {
+      const res = await fetch('/api/kite/logout', { method: 'POST' });
+      const data = await res.json();
+      setKiteMsg(data?.message || 'Signed out of Kite.');
+    } finally {
+      setKiteBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -179,6 +207,36 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Per-User Zerodha Kite MCP Account Login / Switch */}
+          <div className="rounded-lg border border-emerald-500/25 bg-[#0c1118] p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-emerald-300">
+                Zerodha Kite MCP (Your Own Account)
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  disabled={kiteBusy || !backendOnline}
+                  onClick={handleKiteLogin}
+                  className="rounded bg-emerald-600 px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-emerald-500 disabled:opacity-45 cursor-pointer"
+                >
+                  {kiteBusy ? 'Working...' : 'Connect My Kite'}
+                </button>
+                <button
+                  disabled={kiteBusy || !backendOnline}
+                  onClick={handleKiteLogout}
+                  className="rounded border border-[#2b3a4f] bg-[#131b26] px-2.5 py-1 text-[10.5px] text-slate-300 hover:text-white disabled:opacity-45 cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+            <p className="text-[10.5px] text-slate-400">
+              Each user signs into their own Zerodha account. Tokens are stored isolated in{' '}
+              <code>%APPDATA%\PulseFlow\kite-auth</code> — never shared with any other app or user.
+            </p>
+            {kiteMsg && <div className="text-[10.5px] text-cyan-300 font-mono">{kiteMsg}</div>}
           </div>
 
           {/* Dhan API Configuration + 401 Diagnostics + Auto-Renew */}
