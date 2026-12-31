@@ -48,6 +48,33 @@ const MCX_DHAN_SCRIP_ENV = {
   ZINC: 'DHAN_MCX_ZINC_ID',
 };
 
+export function pickActiveDhanExpiry(expiries, seg = 'IDX_I', now = new Date()) {
+  if (!Array.isArray(expiries) || !expiries.length) return '';
+  const istParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const p = Object.fromEntries(istParts.map((x) => [x.type, x.value]));
+  const todayIso = `${p.year}-${p.month}-${p.day}`;
+  const hh = Number(p.hour === '24' ? '0' : p.hour);
+  const mm = Number(p.minute || '0');
+  const closeMins = seg === 'MCX_COMM' ? 23 * 60 + 30 : 15 * 60 + 30;
+  const isClosed = hh * 60 + mm >= closeMins;
+
+  const sorted = expiries
+    .map((e) => String(e || '').trim().slice(0, 10))
+    .filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(e))
+    .sort();
+
+  const active = sorted.find((d) => d > todayIso || (d === todayIso && !isClosed));
+  return active || sorted[sorted.length - 1] || '';
+}
+
 function inspectJwtExpiry(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
@@ -338,7 +365,7 @@ export class DhanClient {
           throw new Error(this.diagnose401(b));
         }
         const expJson = await expRes.json();
-        targetExpiry = expJson?.data?.[0];
+        targetExpiry = pickActiveDhanExpiry(expJson?.data, mapping.seg);
       } finally {
         clearTimeout(expTimer);
       }

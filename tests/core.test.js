@@ -21,6 +21,7 @@ import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { KiteMcpClient } from '../server/kiteMcpClient.js';
 import { resolveActiveFutureContract, analyzeFuturesOrderFlow, isFuturesContractExpired } from '../server/futuresService.js';
 import { sanitizeYahooCandles } from '../server/index.js';
+import { pickActiveDhanExpiry } from '../server/dhanClient.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -576,4 +577,43 @@ test('sanitizeYahooCandles removes isolated BSE SENSEX bad-tick plunges without 
   // Normal bars stay untouched
   assert.equal(cleaned[1].high, 82140);
   assert.equal(cleaned[1].low, 82100);
+});
+
+test('pickActiveDhanExpiry skips expired 31-Dec contract on 01-Jan and after 15:30 IST', () => {
+  const expiries = ['2026-12-31', '2027-01-07', '2027-01-14'];
+  assert.equal(pickActiveDhanExpiry(expiries, 'IDX_I', new Date('2026-12-31T15:20:00+05:30')), '2026-12-31');
+  assert.equal(pickActiveDhanExpiry(expiries, 'IDX_I', new Date('2026-12-31T15:30:00+05:30')), '2027-01-07');
+  assert.equal(pickActiveDhanExpiry(expiries, 'IDX_I', new Date('2027-01-01T02:04:00+05:30')), '2027-01-07');
+});
+
+test('analyzeMarketFlow keeps Trend Meter speed, OI Flow & chart signals active for snapshot-only Dhan/NSE feeds', () => {
+  const baseSec = Math.floor(Date.parse('2026-12-31T10:00:00+05:30') / 1000);
+  const spotCandles = [
+    { time: baseSec, open: 81700, high: 81760, low: 81680, close: 81750, volume: 1000 },
+    { time: baseSec + 300, open: 81750, high: 81810, low: 81740, close: 81800, volume: 1100 },
+    { time: baseSec + 600, open: 81800, high: 81890, low: 81795, close: 81880, volume: 1200 },
+    { time: baseSec + 900, open: 81880, high: 81960, low: 81870, close: 81950, volume: 1300 },
+    { time: baseSec + 1200, open: 81950, high: 82040, low: 81940, close: 82030, volume: 1500 },
+    { time: baseSec + 1500, open: 82030, high: 82120, low: 82020, close: 82110, volume: 1600 },
+  ];
+  const fullRows = [
+    { strike: 81900, callOI: 200000, callChgOI: -80000, callVol: 50000, callLTP: 280, callOpen: 210, putOI: 700000, putChgOI: 350000, putVol: 90000, putLTP: 90, putOpen: 160 },
+    { strike: 82000, callOI: 350000, callChgOI: -120000, callVol: 80000, callLTP: 210, callOpen: 150, putOI: 900000, putChgOI: 420000, putVol: 140000, putLTP: 125, putOpen: 195 },
+  ];
+  const flow = analyzeMarketFlow({
+    symbol: 'SENSEX',
+    spot: 82110,
+    prevClose: 81650,
+    lotSize: 20,
+    strikeStep: 100,
+    pcr: 1.45,
+    totalCallOI: 550000,
+    totalPutOI: 1600000,
+    fullRows,
+    rollingPoints: [{ timeSec: baseSec + 1500, hm: '10:25', callOI: 550000, putOI: 1600000, spot: 82110 }],
+    spotCandles,
+  });
+  assert.ok(flow.trendMeter.callSpeed > 0 || flow.trendMeter.putSpeed > 0, 'Speed gauges must not stay stuck at 0.0x');
+  assert.ok(flow.candles.some((c) => c.peOiFlow !== 0 || c.ceOiFlow !== 0), 'OI flow pane must not be flat 0.0L');
+  assert.ok(flow.candles.some((c) => Boolean(c.signalTag)), 'Chart signals must remain active in Dhan/NSE snapshot mode');
 });

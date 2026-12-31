@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.0.2',
+    date: '01 Jan 2027',
+    highlights: [
+      'FIXED MISSING INDICATORS & TREND SPEED IN DHAN / NSE MCP MODES: chart signals (FLIP BULL/BEAR, BUY/SELL, VWAP +/-, PE/CE WALL, D-A, S-A, EXHAUST, FADE), Short Trend gauge, Call/Put Speed multiples, and the OI Flow pane now stay 100% active on Dhan Data API & NSE MCP using real session Change-in-OI and real exchange candles',
+      'FIXED DHAN EXPIRED CONTRACT BUG (0.1 LTP): DhanHQ expiry selection now skips expired dates and rolls forward automatically after 15:30 IST on expiry day (no more selecting yesterday\'s expired SENSEX contract with 0.1 LTP)',
+      'Ensured /api/dhan/option-chain automatically loads real DhanHQ intraday candles even if chart cache is cold',
+    ],
+  },
+  {
     version: '2.0.1',
     date: '01 Jan 2027',
     highlights: [

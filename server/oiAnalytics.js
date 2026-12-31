@@ -373,8 +373,9 @@ export function analyzeMarketFlow({
       : 0;
 
   const evalAtIndex = (idx) => {
-    if (!bandTimeline.length) {
-      // Fallback strictly to real session Change-in-OI when intraday 5m bars are not yet accumulated
+    // When snapshot connectors (Dhan / NSE) only have 0-1 rolling points so far,
+    // use real session Change-in-OI velocity so SHORT TREND & speed gauges stay active immediately (zero fake noise).
+    if (bandTimeline.length <= 1) {
       const sessionNet = bandPutChgOI - bandCallChgOI;
       const cumFlowScore = clamp(sessionNet / Math.max(1, bandTotalOI * 0.08), -1, 1);
       const pcrTilt = clamp((pcr - 1) * 1.35, -1, 1);
@@ -382,7 +383,6 @@ export function analyzeMarketFlow({
       const priceScore = clamp(spotPct / 0.85, -1, 1);
       const mainScore = clamp(0.5 * cumFlowScore + 0.25 * pcrTilt + 0.25 * priceScore, -1, 1);
 
-      // Estimate 15m rate proportionally only from observed session change (never random)
       const dCE = bandCallChgOI / 12;
       const dPE = bandPutChgOI / 12;
       const bullVel = (dPE > 0 ? dPE : 0) + (dCE < 0 ? Math.abs(dCE) * 1.25 : 0);
@@ -506,7 +506,7 @@ export function analyzeMarketFlow({
         }
       }
       if (addedWeight === 0 && prevOI > 0) {
-        enteredAt = 'carryover';
+        enteredAt = Math.abs(chgOI) > safeLot * 10 ? 'session' : 'carryover';
       }
 
       if (spotCandles.length && bars.length) {
@@ -757,6 +757,8 @@ export function analyzeMarketFlow({
     bandTimeline,
     baseBandCallOI,
     baseBandPutOI,
+    bandCallChgOI,
+    bandPutChgOI,
     normalSideContracts15m,
     safeLot,
     safeStep,
@@ -792,6 +794,8 @@ export function enrichSpotCandlesWithRealOi({
   bandTimeline = [],
   baseBandCallOI = 0,
   baseBandPutOI = 0,
+  bandCallChgOI = 0,
+  bandPutChgOI = 0,
   normalSideContracts15m = 10000,
   safeLot = 65,
   safeStep = 50,
@@ -800,6 +804,17 @@ export function enrichSpotCandlesWithRealOi({
   topCeWall = 0,
 }) {
   if (!Array.isArray(spotCandles) || !spotCandles.length) return [];
+
+  const hasIntradayTimeline = bandTimeline.length > 1;
+  const sessionAvgCe15m = bandCallChgOI / 12;
+  const sessionAvgPe15m = bandPutChgOI / 12;
+  const hasSessionOi = Math.abs(bandCallChgOI) > 0 || Math.abs(bandPutChgOI) > 0;
+  const latestDay = istParts(spotCandles[spotCandles.length - 1].time * 1000).date;
+  const latestDayBarsCount = Math.max(
+    1,
+    spotCandles.filter((c) => istParts(c.time * 1000).date === latestDay).length
+  );
+  let latestDayIdx = 0;
 
   // Index real 5m band OI timeline by 5-minute epoch bucket
   const timelinePoints = [];
@@ -865,7 +880,22 @@ export function enrichSpotCandlesWithRealOi({
       }
     }
     if (exactOi) lastMatchedOi = exactOi;
-    const oi = c.time + barSpanSec > firstOiBucket ? exactOi || lastMatchedOi : null;
+    let oi = hasIntradayTimeline && c.time + barSpanSec > firstOiBucket ? exactOi || lastMatchedOi : null;
+
+    // Parity fallback for snapshot-only sources (DhanHQ / NSE MCP) before 2+ live 5m bars accumulate:
+    // anchor signals strictly to real session Change-in-OI + real candles/VWAP/OI walls (zero fake noise).
+    if (!oi && !hasIntradayTimeline && hasSessionOi && date === latestDay) {
+      latestDayIdx += 1;
+      const frac = clamp(latestDayIdx / latestDayBarsCount, 0.05, 1);
+      oi = {
+        bucket: b5,
+        ceFlowLakhs: Number(((bandCallChgOI * frac) / 100000).toFixed(2)),
+        peFlowLakhs: Number(((bandPutChgOI * frac) / 100000).toFixed(2)),
+        dCE15m: sessionAvgCe15m,
+        dPE15m: sessionAvgPe15m,
+        localPcr: pcr,
+      };
+    }
 
     const ceOiFlow = oi ? oi.ceFlowLakhs : 0;
     const peOiFlow = oi ? oi.peFlowLakhs : 0;

@@ -556,14 +556,25 @@ export function createBridgeApp(port = 8787) {
     const expiry = req.query.expiry ? String(req.query.expiry) : undefined;
     const tf = String(req.query.tf || '5m');
     const lotSize = Number(req.query.lotSize || 0);
-    const cachedChart = chartCache.get(`${symbol}:${tf}`)?.payload;
+    const cachedChart = chartCache.get(`dhan:${symbol}:${tf}`)?.payload || chartCache.get(`${symbol}:${tf}`)?.payload;
     try {
+      let chartPayload = cachedChart;
+      if (!chartPayload?.candles?.length) {
+        try {
+          chartPayload = await dhanClient.getIntradayChart(symbol, tf);
+          chartCache.set(`dhan:${symbol}:${tf}`, { ts: Date.now(), payload: chartPayload });
+          chartCache.set(`${symbol}:${tf}`, { ts: Date.now(), payload: chartPayload });
+          pruneChartCache();
+        } catch {
+          // continue without chart if intraday endpoint unavailable
+        }
+      }
       const data = await dhanClient.getOptionChain(symbol, expiry);
       const normalized = normalizeDhanOptionChain(data.raw, data.expiry, 15, {
         symbol,
         lotSize,
-        prevClose: cachedChart?.prevClose,
-        spotCandles: cachedChart?.candles,
+        prevClose: chartPayload?.prevClose,
+        spotCandles: chartPayload?.candles,
       });
       res.json({ ok: Boolean(normalized), source: 'dhan-data-api', symbol, expiry: data.expiry, normalized });
     } catch (err) {
