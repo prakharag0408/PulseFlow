@@ -217,6 +217,34 @@ export function useMarketFeed(
   });
   const [logs, setLogs] = useState<EventLogEntry[]>([]);
 
+  const [activeBroker, setActiveBroker] = useState<{ id: string; shortName: string; builtin: boolean }>({
+    id: 'zerodha-kite',
+    shortName: 'Kite MCP',
+    builtin: true,
+  });
+  const [brokerLoaded, setBrokerLoaded] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await fetch('/api/mcp/brokers');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.activeBroker) {
+          setActiveBroker({
+            id: data.activeBroker.id,
+            shortName: data.activeBroker.shortName || data.activeBroker.name,
+            builtin: Boolean(data.activeBroker.builtin),
+          });
+        }
+      } catch {
+        // default to Kite MCP
+      } finally {
+        setBrokerLoaded(true);
+      }
+    })();
+  }, []);
+
   const alertsRef = useRef(alertsOn);
   alertsRef.current = alertsOn;
   const reqSeqRef = useRef(0);
@@ -265,35 +293,41 @@ export function useMarketFeed(
     let errorMsg = '';
 
     if (sourceMode === 'kite') {
-      // Kite option-chain endpoint already fetches spot + chart + 5m OI history in one coordinated pass
+      // Built-in Zerodha Kite uses existing untouched /api/kite/* routes; any other broker MCP uses /api/mcp/*
+      const isExternalBroker = !activeBroker.builtin && activeBroker.id !== 'zerodha-kite';
+      const ocBase = isExternalBroker ? '/api/mcp/option-chain' : '/api/kite/option-chain';
+      const chBase = isExternalBroker ? '/api/mcp/chart' : '/api/kite/chart';
+      const labelPrefix = isExternalBroker ? `LIVE · ${activeBroker.shortName.toUpperCase()}` : 'LIVE · KITE MCP';
       try {
-        const res = await fetch(`/api/kite/option-chain?${qs}`, { signal: controller.signal });
+        const res = await fetch(`${ocBase}?${qs}`, { signal: controller.signal });
         const json = await res.json().catch(() => null);
         if (res.ok && json?.ok && json?.normalized) {
-          ocData = { ...json.normalized, source: 'LIVE · KITE MCP' };
+          ocData = { ...json.normalized, source: labelPrefix };
         } else {
-          errorMsg = json?.error || `Kite MCP HTTP ${res.status}`;
+          errorMsg = json?.error || `${activeBroker.shortName} HTTP ${res.status}`;
         }
       } catch (e) {
         if (controller.signal.aborted) return false;
-        errorMsg = e instanceof Error ? e.message : 'Kite MCP unreachable';
+        errorMsg = e instanceof Error ? e.message : `${activeBroker.shortName} unreachable`;
       }
 
-      // Fallback to Kite spot chart ONLY if symbol has no F&O option chain (never simulated!)
+      // Fallback to broker spot/futures chart ONLY if option chain is unavailable (never simulated!)
       if (!ocData) {
-        chartRes = await fetch(`/api/kite/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+        chartRes = await fetch(`${chBase}?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
           signal: controller.signal,
         })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null);
       }
     } else {
-      // For Dhan v2 or NSE MCP: fetch real chart first (warming server chartCache), then option chain
-      chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null);
+      // Never route MCX commodities to Yahoo Finance (prevents USD futures leaking into INR MCX!)
+      if (info.exchange !== 'MCX') {
+        chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+          signal: controller.signal,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+      }
 
       if (controller.signal.aborted) return false;
 
@@ -450,9 +484,10 @@ export function useMarketFeed(
     });
     setBackendOnline(true);
     return true;
-  }, [symbolCode, timeframe, sourceMode, refreshSec]);
+  }, [symbolCode, timeframe, sourceMode, refreshSec, activeBroker]);
 
   useEffect(() => {
+    if (sourceMode === 'kite' && !brokerLoaded) return;
     const info = findSymbol(symbolCode);
     if (sourceMode !== 'sim') {
       setSnapshot((prev) =>
@@ -477,7 +512,7 @@ export function useMarketFeed(
           : `Live feed unavailable for ${info.displayName} (${sourceMode.toUpperCase()})`,
       });
     })();
-  }, [symbolCode, timeframe, sourceMode, fetchLiveAll, pushLog]);
+  }, [symbolCode, timeframe, sourceMode, brokerLoaded, fetchLiveAll, pushLog]);
 
   const syncCatalogAndMovers = useCallback(async () => {
     try {
@@ -743,6 +778,8 @@ export function useMarketFeed(
   return {
     snapshot,
     backendOnline,
+    activeBroker,
+    setActiveBroker,
     dhanStatus,
     logs,
     addBaseline,

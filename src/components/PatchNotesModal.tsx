@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.2',
+    date: '31 Dec 2026',
+    highlights: [
+      'SCALABLE BROKER MCP HUB: searchable dropdown right inside the Kite / Broker MCP box supports Zerodha Kite (built-in untouched), DhanHQ MCP, Upstox, Angel One, Fyers, Groww, Kotak Neo, 5paisa, Alice Blue, ICICI Breeze, Shoonya, Samco, Motilal Oswal, Flattrade, IndianAPI, and ANY Custom HTTPS URL or local stdio MCP command',
+      'LIVE MCX COMMODITIES MARKET (INR): new MCX dropdown in the top bar (CRUDEOIL, CRUDEOILM, GOLD, GOLDM, SILVER, SILVERM, NATURALGAS, NATGASMINI, COPPER, ZINC) powered by live MCX futures & options from your connected MCP/API (09:00–23:30 IST, zero USD conversion)',
+      'STRICTLY ADDITIVE: zero changes to existing Zerodha Kite, Dhan v2, NSE MCP, Trend Meter, Option Chain Theta Carry, or Chart Signal behavior',
+    ],
+  },
+  {
     version: '1.7.1',
     date: '31 Dec 2026',
     highlights: [

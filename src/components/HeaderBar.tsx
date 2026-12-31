@@ -11,7 +11,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { DataSourceMode, MarketSnapshot } from '../types/market';
-import { PRIMARY_TABS, SYMBOLS } from '../data/symbols';
+import { MCX_COMMODITIES, PRIMARY_TABS, SYMBOLS } from '../data/symbols';
 import { getMarketSessionStatus } from '../utils/marketHours';
 
 interface HeaderBarProps {
@@ -19,6 +19,7 @@ interface HeaderBarProps {
   activeSymbol: string;
   onSelectSymbol: (sym: string) => void;
   sourceMode: DataSourceMode;
+  activeBrokerName?: string;
   backendOnline: boolean;
   alertsOn: boolean;
   onToggleAlerts: () => void;
@@ -34,6 +35,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   activeSymbol,
   onSelectSymbol,
   sourceMode,
+  activeBrokerName,
   backendOnline,
   alertsOn,
   onToggleAlerts,
@@ -45,6 +47,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 }) => {
   const [clock, setClock] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [mcxOpen, setMcxOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [updateInfo, setUpdateInfo] = useState<{
     currentVersion: string;
@@ -59,6 +62,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [bannedSymbols, setBannedSymbols] = useState<Set<string>>(new Set());
   const [banDate, setBanDate] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const mcxRef = useRef<HTMLDivElement>(null);
   const pollerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -127,6 +131,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setPickerOpen(false);
       }
+      if (mcxRef.current && !mcxRef.current.contains(e.target as Node)) {
+        setMcxOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClick);
     return () => document.removeEventListener('mousedown', handleClick);
@@ -157,7 +164,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       s.displayName.toLowerCase().includes(query.toLowerCase())
   );
 
+  const isMcxActive = MCX_COMMODITIES.some((c) => c.symbol === activeSymbol.toUpperCase());
   const isActiveBanned = bannedSymbols.has(activeSymbol.toUpperCase());
+  const mcxSession = getMarketSessionStatus('MCX');
 
   const isPos = snapshot.change >= 0;
   const session = getMarketSessionStatus(snapshot.symbol.exchange);
@@ -178,7 +187,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </div>
 
           {/* Primary index switcher pills */}
-          <nav className="flex items-center gap-1 rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5">
+          <nav className="flex flex-wrap items-center gap-1 rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5 max-w-full">
             {PRIMARY_TABS.map((sym) => {
               const active = activeSymbol === sym;
               return (
@@ -201,14 +210,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <button
                 onClick={() => setPickerOpen((v) => !v)}
                 className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
-                  !PRIMARY_TABS.includes(activeSymbol)
+                  !PRIMARY_TABS.includes(activeSymbol) && !isMcxActive
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                     : 'text-slate-300 hover:bg-[#18212e]'
                 }`}
               >
                 <Search className="h-3 w-3" />
                 <span className="hidden sm:inline">
-                  {PRIMARY_TABS.includes(activeSymbol) ? 'STOCKS' : activeSymbol}
+                  {PRIMARY_TABS.includes(activeSymbol) || isMcxActive ? 'STOCKS' : activeSymbol}
                 </span>
                 <ChevronDown className="h-3 w-3" />
               </button>
@@ -261,6 +270,58 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* MCX Commodities dropdown (live INR MCX via active Broker MCP / Dhan) */}
+            <div className="relative" ref={mcxRef}>
+              <button
+                onClick={() => setMcxOpen((v) => !v)}
+                title={`MCX Commodities · ${mcxSession.hoursLabel}`}
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  isMcxActive
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                    : 'text-amber-300/85 hover:bg-[#18212e] hover:text-amber-200'
+                }`}
+              >
+                <span>{isMcxActive ? activeSymbol : 'MCX'}</span>
+                <ChevronDown className="h-3 w-3" />
+              </button>
+
+              {mcxOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-64 rounded-lg border border-amber-500/35 bg-[#10161f] p-2 shadow-2xl z-50">
+                  <div className="mb-1.5 flex items-center justify-between px-1 text-[10px]">
+                    <span className="font-bold tracking-wider text-amber-300">MCX COMMODITIES</span>
+                    <span className={mcxSession.isOpen ? 'text-emerald-400' : 'text-slate-500'}>
+                      {mcxSession.isOpen ? 'live · 09:00–23:30' : 'closed'}
+                    </span>
+                  </div>
+                  <div className="max-h-64 overflow-y-auto space-y-0.5">
+                    {MCX_COMMODITIES.map((c) => (
+                      <button
+                        key={c.symbol}
+                        onClick={() => {
+                          onSelectSymbol(c.symbol);
+                          setMcxOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                          c.symbol === activeSymbol
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'text-slate-300 hover:bg-[#18212e]'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-semibold">{c.symbol}</div>
+                          <div className="text-[10px] text-slate-400">{c.displayName}</div>
+                        </div>
+                        <div className="text-right font-mono text-[9.5px] text-slate-400">
+                          <div>{c.symbol === 'COPPER' || c.symbol === 'ZINC' ? 'FUT' : 'FUT+OPT'}</div>
+                          <div>lot {c.lotSize}</div>
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 </div>
               )}
@@ -385,7 +446,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <Cable className="h-3 w-3 text-cyan-400" />
             <span>
               {sourceMode === 'kite'
-                ? 'Kite MCP (Live)'
+                ? `${activeBrokerName || 'Kite MCP'} (Live)`
                 : sourceMode === 'nse-mcp'
                   ? 'NSE India MCP'
                   : sourceMode === 'dhan'
@@ -463,7 +524,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.7.1'}`}
+                  : `v${updateInfo?.currentVersion || '1.7.2'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

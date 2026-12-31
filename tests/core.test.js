@@ -17,6 +17,8 @@ import {
 import { normalizeNseOptionChain, normalizeDhanOptionChain } from '../server/optionChainNormalizer.js';
 import { sanitizeField } from '../server/updateService.js';
 import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.js';
+import { BROKER_MCPS, findBrokerMcp, validateMcpConfig } from '../server/brokerMcpRegistry.js';
+import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -279,4 +281,103 @@ test('rankFnoMovers returns real top bullish and top bearish F&O stocks', () => 
   assert.equal(ranked.bearish[0].changePct, -6);
   assert.equal(ranked.liquidCount, 3);
   assert.equal(ranked.totalFO, 4);
+});
+
+test('brokerMcpRegistry includes verified official endpoints and blocks unsafe URLs/commands', () => {
+  assert.ok(BROKER_MCPS.length >= 15);
+  assert.equal(findBrokerMcp('zerodha-kite').defaultUrl, 'https://mcp.kite.trade/mcp');
+  assert.equal(findBrokerMcp('dhan-mcp').defaultUrl, 'https://mcp.dhan.co/mcp');
+  assert.equal(findBrokerMcp('upstox').defaultUrl, ''); // Honest: never invents unverified URLs
+
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://mcp.example.com/mcp' }).ok, true);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'http://mcp.example.com/mcp' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://169.254.169.254/latest' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://[::ffff:127.0.0.1]/mcp' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://[::ffff:169.254.169.254]/mcp' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://[fc00::1]/mcp' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://mcp.example.com/mcp', authHeader: 'Bearer abc\r\nEvil: 1' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://mcp.example.com/mcp', authHeader: 'Bearer %APPDATA%^test' }).ok, false);
+
+  assert.equal(validateMcpConfig({ transport: 'stdio', command: 'npx -y @broker/mcp-server' }).ok, true);
+  assert.equal(validateMcpConfig({ transport: 'stdio', command: 'npx -y foo && calc' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'stdio', command: 'npx -y %COMSPEC%' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'stdio', command: 'npx -y foo^calc' }).ok, false);
+  assert.equal(validateMcpConfig({ transport: 'stdio', command: 'powershell.exe -c whoami' }).ok, false);
+});
+
+test('fetchMcxOptionChain handles futures-only COPPER and avoids midpoint ChgOI sign flipping', async () => {
+  const copperMock = async (mode, payload) => {
+    if (mode === 'quote') {
+      const data = {};
+      for (const id of payload.instruments) {
+        data[id] = { instrument_token: 555, last_price: 850, oi: 4000, volume: 9000, ohlc: { open: 842, close: 840 } };
+      }
+      return { data };
+    }
+    return { data: { candles: [] } };
+  };
+  const copper = await fetchMcxOptionChain('COPPER', 15, '5m', copperMock, 'test');
+  assert.equal(copper.spot, 850);
+  assert.equal(copper.optionChain.length, 0);
+  assert.equal(copper.maxPain, 0);
+
+  // Pullback scenario: OI starts at 5000, later reads 5400 (with day high 6000 / day low 5000) -> MUST be +400, NOT -600!
+  let phase = 0;
+  const pullbackMock = async (mode, payload) => {
+    if (mode === 'quote') {
+      const data = {};
+      for (const id of payload.instruments) {
+        if (id.endsWith('FUT')) {
+          data[id] = { instrument_token: 777, last_price: 250, oi: 9000, volume: 12000, ohlc: { open: 248, close: 245 } };
+        } else if (id.endsWith('250CE')) {
+          data[id] = { last_price: 15, oi: phase === 0 ? 5000 : 5400, oi_day_low: 5000, oi_day_high: 6000, volume: 3000, ohlc: { open: 16, close: 17 } };
+        } else if (id.endsWith('250PE')) {
+          data[id] = { last_price: 14, oi: phase === 0 ? 4000 : 3800, oi_day_low: 3800, oi_day_high: 4200, volume: 2500, ohlc: { open: 15, close: 15 } };
+        }
+      }
+      return { data };
+    }
+    return { data: { candles: [] } };
+  };
+  await fetchMcxOptionChain('NATURALGAS', 15, '5m', pullbackMock, 'pullback-test');
+  phase = 1;
+  const second = await fetchMcxOptionChain('NATURALGAS', 15, '5m', pullbackMock, 'pullback-test');
+  const row250 = second.optionChain.find((r) => r.strike === 250);
+  assert.equal(row250.callChgOI, 400);
+  assert.equal(row250.putChgOI, -200);
+});
+
+test('fetchMcxOptionChain resolves front-month live MCX futures and builds option chain in INR', async () => {
+  assert.equal(isMcxSymbol('CRUDEOIL'), true);
+  assert.equal(isMcxSymbol('NIFTY'), false);
+
+  const mockCallMarket = async (mode, payload) => {
+    if (mode === 'quote') {
+      const data = {};
+      for (const id of payload.instruments) {
+        if (id.endsWith('FUT')) {
+          data[id] = { instrument_token: 999, last_price: 7550, oi: id.includes('JAN') ? 9000 : 1200, volume: 18000, ohlc: { open: 7420, close: 7300 } };
+        } else if (id.endsWith('7550CE')) {
+          data[id] = { last_price: 240, oi: 5000, oi_day_low: 3200, oi_day_high: 5200, volume: 12000, ohlc: { open: 260, close: 280 } };
+        } else if (id.endsWith('7550PE')) {
+          data[id] = { last_price: 235, oi: 6200, oi_day_low: 4100, oi_day_high: 6400, volume: 14000, ohlc: { open: 255, close: 270 } };
+        }
+      }
+      return { data };
+    }
+    if (mode === 'historical') {
+      const t0 = Math.floor(Date.now() / 1000) - 600;
+      return { data: { candles: [[t0 * 1000, 7500, 7560, 7490, 7540, 1200, 8800], [(t0 + 300) * 1000, 7540, 7570, 7520, 7550, 1500, 9000]] } };
+    }
+    return { data: {} };
+  };
+
+  const oc = await fetchMcxOptionChain('CRUDEOIL', 15, '5m', mockCallMarket, 'test');
+  assert.equal(oc.spot, 7550);
+  assert.equal(oc.lotSize, 100);
+  assert.ok(oc.optionChain.length >= 1);
+  const atm = oc.optionChain.find((r) => r.strike === 7550);
+  assert.ok(atm);
+  assert.ok(atm.callIV > 0 && atm.putIV > 0);
+  assert.equal(atm.isMaxTheta, true);
 });

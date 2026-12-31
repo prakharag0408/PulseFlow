@@ -69,7 +69,9 @@ export const OptionChainTable: React.FC<OptionChainTableProps> = ({
           <div className="py-10 text-center text-xs text-slate-500 font-mono">
             {snapshot.feedError
               ? `Live option chain unavailable: ${snapshot.feedError}`
-              : 'Waiting for live exchange option chain...'}
+              : snapshot.symbol.exchange === 'MCX' && snapshot.spot > 0 && (snapshot.symbol.symbol === 'COPPER' || snapshot.symbol.symbol === 'ZINC')
+                ? `Futures-only contract — MCX options are not listed for ${snapshot.symbol.symbol}. Live futures chart is active above.`
+                : 'Waiting for live exchange option chain...'}
           </div>
         ) : (
           <table className="w-full min-w-[960px] border-collapse font-mono text-[11px] tabular-nums">

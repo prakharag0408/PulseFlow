@@ -34,6 +34,20 @@ export const DHAN_SECURITY_MAP = {
   SENSEX: { scrip: 51, seg: 'IDX_I' },
 };
 
+// Optional MCX_COMM support via DhanHQ v2 (requires live scrip resolution from Dhan scrip master or env override)
+const MCX_DHAN_SCRIP_ENV = {
+  CRUDEOIL: 'DHAN_MCX_CRUDEOIL_ID',
+  CRUDEOILM: 'DHAN_MCX_CRUDEOILM_ID',
+  GOLD: 'DHAN_MCX_GOLD_ID',
+  GOLDM: 'DHAN_MCX_GOLDM_ID',
+  SILVER: 'DHAN_MCX_SILVER_ID',
+  SILVERM: 'DHAN_MCX_SILVERM_ID',
+  NATURALGAS: 'DHAN_MCX_NATURALGAS_ID',
+  NATGASMINI: 'DHAN_MCX_NATGASMINI_ID',
+  COPPER: 'DHAN_MCX_COPPER_ID',
+  ZINC: 'DHAN_MCX_ZINC_ID',
+};
+
 function inspectJwtExpiry(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
@@ -286,9 +300,18 @@ export class DhanClient {
       throw new Error('Dhan Data API is not configured.');
     }
 
-    const mapping = DHAN_SECURITY_MAP[symbol.toUpperCase()];
+    const upperSym = symbol.toUpperCase();
+    const envKey = MCX_DHAN_SCRIP_ENV[upperSym];
+    const mcxScrip = envKey && Number(process.env[envKey]) > 0 ? Number(process.env[envKey]) : 0;
+    const mapping =
+      DHAN_SECURITY_MAP[upperSym] ||
+      (mcxScrip > 0 ? { scrip: mcxScrip, seg: 'MCX_COMM' } : null);
     if (!mapping) {
-      throw new Error(`No default Dhan security ID mapped for ${symbol}.`);
+      throw new Error(
+        envKey
+          ? `MCX commodity ${upperSym} on DhanHQ v2 needs its active front-month security ID (${envKey}), or switch Broker MCP to Zerodha Kite / DhanHQ MCP for automatic MCX lookup.`
+          : `No default Dhan security ID mapped for ${upperSym}.`
+      );
     }
 
     let targetExpiry = expiry;

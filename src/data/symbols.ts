@@ -250,6 +250,19 @@ export const SYMBOLS: SymbolInfo[] = [
   },
 ];
 
+export const MCX_COMMODITIES: SymbolInfo[] = [
+  { symbol: 'CRUDEOIL', displayName: 'CRUDE OIL (MCX)', exchange: 'MCX', tvSymbol: 'MCX:CRUDEOIL1!', category: 'COMMODITY', basePrice: 0, strikeStep: 50, lotSize: 100, expiryLabel: 'MCX Front', volatility: 0.36 },
+  { symbol: 'CRUDEOILM', displayName: 'CRUDE OIL MINI (MCX)', exchange: 'MCX', tvSymbol: 'MCX:CRUDEOILM1!', category: 'COMMODITY', basePrice: 0, strikeStep: 50, lotSize: 10, expiryLabel: 'MCX Front', volatility: 0.36 },
+  { symbol: 'GOLD', displayName: 'GOLD (MCX)', exchange: 'MCX', tvSymbol: 'MCX:GOLD1!', category: 'COMMODITY', basePrice: 0, strikeStep: 500, lotSize: 100, expiryLabel: 'MCX Front', volatility: 0.16 },
+  { symbol: 'GOLDM', displayName: 'GOLD MINI (MCX)', exchange: 'MCX', tvSymbol: 'MCX:GOLDM1!', category: 'COMMODITY', basePrice: 0, strikeStep: 500, lotSize: 10, expiryLabel: 'MCX Front', volatility: 0.16 },
+  { symbol: 'SILVER', displayName: 'SILVER (MCX)', exchange: 'MCX', tvSymbol: 'MCX:SILVER1!', category: 'COMMODITY', basePrice: 0, strikeStep: 1000, lotSize: 30, expiryLabel: 'MCX Front', volatility: 0.24 },
+  { symbol: 'SILVERM', displayName: 'SILVER MINI (MCX)', exchange: 'MCX', tvSymbol: 'MCX:SILVERM1!', category: 'COMMODITY', basePrice: 0, strikeStep: 1000, lotSize: 5, expiryLabel: 'MCX Front', volatility: 0.24 },
+  { symbol: 'NATURALGAS', displayName: 'NATURAL GAS (MCX)', exchange: 'MCX', tvSymbol: 'MCX:NATURALGAS1!', category: 'COMMODITY', basePrice: 0, strikeStep: 5, lotSize: 1250, expiryLabel: 'MCX Front', volatility: 0.52 },
+  { symbol: 'NATGASMINI', displayName: 'NATGAS MINI (MCX)', exchange: 'MCX', tvSymbol: 'MCX:NATGASMINI1!', category: 'COMMODITY', basePrice: 0, strikeStep: 5, lotSize: 250, expiryLabel: 'MCX Front', volatility: 0.52 },
+  { symbol: 'COPPER', displayName: 'COPPER (MCX)', exchange: 'MCX', tvSymbol: 'MCX:COPPER1!', category: 'COMMODITY', basePrice: 0, strikeStep: 10, lotSize: 2500, expiryLabel: 'MCX Front', volatility: 0.22 },
+  { symbol: 'ZINC', displayName: 'ZINC (MCX)', exchange: 'MCX', tvSymbol: 'MCX:ZINC1!', category: 'COMMODITY', basePrice: 0, strikeStep: 2.5, lotSize: 5000, expiryLabel: 'MCX Front', volatility: 0.21 },
+];
+
 export const PRIMARY_TABS = ['NIFTY', 'SENSEX', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY'];
 
 export function findSymbol(code: string): SymbolInfo {
@@ -260,6 +273,10 @@ export function findSymbol(code: string): SymbolInfo {
       ...base,
       expiryLabel: getNextExpiryLabel(base.symbol, base.exchange),
     };
+  }
+  const mcx = MCX_COMMODITIES.find((c) => c.symbol === upper);
+  if (mcx) {
+    return { ...mcx, expiryLabel: getNextExpiryLabel(mcx.symbol, 'MCX') };
   }
   // Support any of the 220+ NSE F&O stocks loaded dynamically from /api/fno/catalog
   return {

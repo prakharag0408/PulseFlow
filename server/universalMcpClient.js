@@ -1,0 +1,426 @@
+/**
+ * Universal Broker MCP Client (stdio JSON-RPC + mcp-remote for HTTPS MCP servers).
+ * Additive layer: leaves Zerodha Kite's battle-tested `kiteMcpClient` 100% untouched.
+ * When `activeBrokerId === 'zerodha-kite'`, callers route straight to `kiteMcpClient`.
+ * When the user selects any other broker MCP (Dhan, Upstox, Angel One, Fyers, Groww, Custom...),
+ * this client connects via standard MCP protocol, isolates auth per broker in %APPDATA%\PulseFlow\mcp-auth\<id>,
+ * discovers live tools, and adapts market quote/candle/option-chain calls without simulating any data.
+ */
+
+import { spawn } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import readline from 'readline';
+import { BROKER_MCPS, findBrokerMcp, validateMcpConfig } from './brokerMcpRegistry.js';
+
+function getBaseDir() {
+  const base = process.env.APPDATA || process.env.HOME || os.tmpdir();
+  const dir = path.join(base, 'PulseFlow');
+  try {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return path.join(os.tmpdir(), 'pulseflow');
+  }
+  return dir;
+}
+
+const CONFIG_FILE = path.join(getBaseDir(), 'broker-mcp-config.json');
+
+function getBrokerAuthDir(brokerId) {
+  const safeId = String(brokerId || 'custom').replace(/[^a-zA-Z0-9_-]/g, '');
+  const dir = path.join(getBaseDir(), 'mcp-auth', safeId);
+  try {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    return path.join(os.tmpdir(), `pulseflow-mcp-${safeId}`);
+  }
+  return dir;
+}
+
+function parseMaybeJson(text) {
+  if (!text || typeof text !== 'string') return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export class UniversalMcpClient {
+  constructor() {
+    this.activeBrokerId = 'zerodha-kite';
+    this.customConfigs = {}; // brokerId -> { transport, url, command, authHeader }
+    this.proc = null;
+    this.procBrokerId = null;
+    this.ready = false;
+    this.initPromise = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.tools = [];
+    this.lastError = null;
+    this.loadConfig();
+  }
+
+  loadConfig() {
+    try {
+      if (fs.existsSync(CONFIG_FILE)) {
+        const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+        if (raw?.activeBrokerId && findBrokerMcp(raw.activeBrokerId)) {
+          this.activeBrokerId = raw.activeBrokerId;
+        }
+        if (raw?.customConfigs && typeof raw.customConfigs === 'object') {
+          this.customConfigs = raw.customConfigs;
+        }
+      }
+    } catch {
+      // ignore corrupt config
+    }
+  }
+
+  saveConfig() {
+    try {
+      const stripped = {};
+      // Never leak raw authHeader back in public API responses, persist only when user set it on local AppData
+      for (const [k, v] of Object.entries(this.customConfigs)) {
+        stripped[k] = {
+          transport: v.transport,
+          url: v.url || '',
+          command: v.command || '',
+          authHeader: v.authHeader || '',
+        };
+      }
+      fs.writeFileSync(
+        CONFIG_FILE,
+        JSON.stringify({ activeBrokerId: this.activeBrokerId, customConfigs: stripped }, null, 2),
+        'utf8'
+      );
+    } catch {
+      // ignore fs errors
+    }
+  }
+
+  getActiveBroker() {
+    return findBrokerMcp(this.activeBrokerId) || BROKER_MCPS[0];
+  }
+
+  getEffectiveConfig(brokerId = this.activeBrokerId) {
+    const spec = findBrokerMcp(brokerId);
+    if (!spec) return null;
+    const saved = this.customConfigs[brokerId] || {};
+    const transport = saved.transport || spec.transport || 'remote-http';
+    const url = saved.url || spec.defaultUrl || '';
+    const command = saved.command || spec.defaultCommand || '';
+    const authHeader = saved.authHeader || '';
+    return { broker: spec, transport, url, command, hasAuthHeader: Boolean(authHeader), authHeader };
+  }
+
+  listBrokers() {
+    return BROKER_MCPS.map((b) => {
+      const saved = this.customConfigs[b.id] || {};
+      return {
+        id: b.id,
+        name: b.name,
+        shortName: b.shortName,
+        vendor: b.vendor,
+        status: b.status,
+        builtin: b.builtin,
+        supportsMCX: b.supportsMCX,
+        supportsOptions: b.supportsOptions,
+        transport: saved.transport || b.transport,
+        url: saved.url || b.defaultUrl || '',
+        command: saved.command || b.defaultCommand || '',
+        hasAuthHeader: Boolean(saved.authHeader),
+        docsUrl: b.docsUrl,
+        note: b.note,
+      };
+    });
+  }
+
+  selectBroker(brokerId, overrideConfig = null) {
+    const spec = findBrokerMcp(brokerId);
+    if (!spec) return { ok: false, error: `Unknown broker MCP: ${brokerId}` };
+
+    if (overrideConfig && !spec.builtin) {
+      const checked = validateMcpConfig({
+        transport: overrideConfig.transport || spec.transport,
+        url: overrideConfig.url ?? spec.defaultUrl,
+        command: overrideConfig.command ?? spec.defaultCommand,
+        authHeader: overrideConfig.authHeader ?? this.customConfigs[brokerId]?.authHeader ?? '',
+      });
+      if (!checked.ok) return checked;
+      this.customConfigs[brokerId] = {
+        transport: checked.transport,
+        url: checked.url,
+        command: checked.command,
+        authHeader: checked.authHeader,
+      };
+    }
+
+    if (this.procBrokerId && this.procBrokerId !== brokerId) {
+      this.stop();
+    }
+    this.activeBrokerId = brokerId;
+    this.saveConfig();
+    return { ok: true, activeBroker: this.getActiveBroker(), status: this.getStatusSync() };
+  }
+
+  getStatusSync() {
+    const eff = this.getEffectiveConfig();
+    const isBuiltin = Boolean(eff?.broker?.builtin);
+    return {
+      ok: true,
+      activeBrokerId: this.activeBrokerId,
+      activeBroker: eff?.broker || BROKER_MCPS[0],
+      builtin: isBuiltin,
+      connected: isBuiltin ? false : this.ready && this.procBrokerId === this.activeBrokerId,
+      configured: isBuiltin || Boolean(eff?.url || eff?.command),
+      transport: eff?.transport || 'remote-http',
+      url: eff?.url || '',
+      command: eff?.command || '',
+      hasAuthHeader: Boolean(eff?.hasAuthHeader),
+      tools: this.procBrokerId === this.activeBrokerId ? this.tools.map((t) => t.name) : [],
+      lastError: this.lastError,
+    };
+  }
+
+  rawRequest(method, params, timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+      if (!this.proc || this.proc.killed) return reject(new Error('Broker MCP process is not running'));
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Broker MCP timeout (${method})`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+
+  async connect(brokerId = this.activeBrokerId, overrideConfig = null) {
+    const sel = this.selectBroker(brokerId, overrideConfig);
+    if (!sel.ok) return sel;
+
+    const eff = this.getEffectiveConfig(brokerId);
+    if (eff.broker.builtin) {
+      return { ok: true, builtin: true, activeBrokerId: brokerId, message: 'Use Kite login button below.' };
+    }
+
+    const validated = validateMcpConfig(eff);
+    if (!validated.ok) return validated;
+
+    this.stop();
+    this.procBrokerId = brokerId;
+
+    this.initPromise = new Promise((resolve, reject) => {
+      const authDir = getBrokerAuthDir(brokerId);
+      const env = { ...process.env, MCP_REMOTE_CONFIG_DIR: authDir };
+      let bin;
+      let args;
+
+      if (validated.transport === 'remote-http') {
+        bin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+        args = ['-y', 'mcp-remote', validated.url, '--silent'];
+        if (validated.authHeader) {
+          // Use --header with env-safe quoting on Windows when Bearer token contains a space
+          args.push('--header', process.platform === 'win32' ? `"Authorization:${validated.authHeader}"` : `Authorization:${validated.authHeader}`);
+        }
+      } else {
+        bin = validated.args[0];
+        if (process.platform === 'win32' && bin === 'npx') bin = 'npx.cmd';
+        args = validated.args.slice(1);
+      }
+
+      const useShell = process.platform === 'win32' && /\.cmd$/i.test(bin);
+      const proc = spawn(bin, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: useShell,
+        windowsHide: true,
+        env,
+      });
+      this.proc = proc;
+
+      let stderrTail = '';
+      proc.stderr.on('data', (chunk) => {
+        stderrTail = `${stderrTail}${chunk.toString()}`.slice(-500);
+      });
+
+      const rl = readline.createInterface({ input: proc.stdout, terminal: false });
+      rl.on('line', (line) => {
+        if (this.proc !== proc) return;
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) return;
+        try {
+          const msg = JSON.parse(trimmed);
+          const entry = this.pending.get(msg.id);
+          if (!entry) return;
+          this.pending.delete(msg.id);
+          clearTimeout(entry.timer);
+          if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+          else entry.resolve(msg.result);
+        } catch {
+          // ignore non-JSON output
+        }
+      });
+
+      proc.on('exit', () => {
+        if (this.proc !== proc) return;
+        this.ready = false;
+        this.initPromise = null;
+        this.tools = [];
+        for (const [, entry] of this.pending) {
+          clearTimeout(entry.timer);
+          entry.reject(new Error(stderrTail.trim() || `${eff.broker.name} process exited`));
+        }
+        this.pending.clear();
+      });
+
+      proc.on('error', (err) => {
+        if (this.proc !== proc) return;
+        this.lastError = err.message;
+        this.ready = false;
+        this.initPromise = null;
+        reject(err);
+      });
+
+      this.rawRequest(
+        'initialize',
+        {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'pulseflow', version: '1.7.2' },
+        },
+        22000
+      )
+        .then(async () => {
+          if (this.proc !== proc || proc.killed) {
+            throw new Error(`${eff.broker.name} connection superseded`);
+          }
+          proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+          const listed = await this.rawRequest('tools/list', {}, 12000).catch(() => ({ tools: [] }));
+          if (this.proc !== proc) {
+            throw new Error(`${eff.broker.name} connection superseded`);
+          }
+          this.tools = Array.isArray(listed?.tools) ? listed.tools : [];
+          this.ready = true;
+          this.lastError = null;
+          resolve(this.tools);
+        })
+        .catch((err) => {
+          if (this.proc === proc) {
+            this.lastError = err.message;
+            this.initPromise = null;
+            this.stop();
+          }
+          reject(err);
+        });
+    });
+
+    try {
+      await this.initPromise;
+      return {
+        ...this.getStatusSync(),
+        message: `Connected to ${eff.broker.name} (${this.tools.length} tools discovered).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        connected: false,
+        activeBrokerId: brokerId,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async callTool(name, args, timeoutMs = 16000) {
+    if (!this.ready) {
+      if (this.initPromise) {
+        await this.initPromise;
+      } else {
+        const res = await this.connect(this.activeBrokerId);
+        if (!res.ok || !this.ready) throw new Error(res.error || 'Broker MCP not connected.');
+      }
+    }
+    const result = await this.rawRequest('tools/call', { name, arguments: args }, timeoutMs);
+    const text = result?.content?.[0]?.text || '';
+    if (result?.isError) throw new Error(text || `Tool ${name} failed`);
+    return parseMaybeJson(text) ?? { raw: text };
+  }
+
+  findToolByPattern(patterns) {
+    for (const pat of patterns) {
+      const found = this.tools.find((t) => pat.test(t.name) || pat.test(t.description || ''));
+      if (found) return found;
+    }
+    return null;
+  }
+
+  /**
+   * Attempts a schema-aware live quote call on any connected broker MCP.
+   * Supports Kite-like `market` multiplex tool as well as dedicated quote/ltp tools.
+   */
+  async callMarketAction(mode, payload) {
+    const marketTool = this.tools.find((t) => t.name === 'market');
+    if (marketTool) {
+      return this.callTool('market', { mode, ...payload });
+    }
+    if (mode === 'quote') {
+      const t = this.findToolByPattern([/quote/i, /ltp/i, /price/i]);
+      if (!t) throw new Error(`${this.getActiveBroker().name} does not expose a quote/price tool.`);
+      const props = t.inputSchema?.properties || {};
+      const key = ['instruments', 'symbols', 'tickers', 'symbol'].find((k) => k in props) || 'instruments';
+      const val = key === 'symbol' ? payload.instruments?.[0] : payload.instruments;
+      return this.callTool(t.name, { [key]: val });
+    }
+    if (mode === 'historical') {
+      const t = this.findToolByPattern([/hist/i, /candle/i, /ohlc/i, /intraday/i]);
+      if (!t) throw new Error(`${this.getActiveBroker().name} does not expose a historical candle tool.`);
+      return this.callTool(t.name, payload);
+    }
+    if (mode === 'option_chain') {
+      const t = this.findToolByPattern([/option.?chain/i, /chain/i]);
+      if (!t) throw new Error(`${this.getActiveBroker().name} does not expose an option chain tool.`);
+      return this.callTool(t.name, payload);
+    }
+    if (mode === 'search') {
+      const t = this.findToolByPattern([/search/i, /instrument/i, /find/i]);
+      if (!t) throw new Error(`${this.getActiveBroker().name} does not expose an instrument search tool.`);
+      return this.callTool(t.name, payload);
+    }
+    throw new Error(`Unsupported MCP action: ${mode}`);
+  }
+
+  disconnect(clearAuth = false, brokerId = this.activeBrokerId) {
+    const id = brokerId || this.activeBrokerId;
+    if (this.procBrokerId === id) {
+      this.stop();
+    }
+    if (clearAuth && id && id !== 'zerodha-kite') {
+      if (this.customConfigs[id]?.authHeader) {
+        this.customConfigs[id] = { ...this.customConfigs[id], authHeader: '' };
+        this.saveConfig();
+      }
+      try {
+        const dir = getBrokerAuthDir(id);
+        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+    return { ok: true, connected: false, message: `Disconnected from ${findBrokerMcp(id)?.shortName || 'broker MCP'}.` };
+  }
+
+  stop() {
+    try {
+      this.proc?.kill();
+    } catch {
+      // ignore
+    }
+    this.proc = null;
+    this.procBrokerId = null;
+    this.ready = false;
+    this.tools = [];
+  }
+}
+
+export const universalMcpClient = new UniversalMcpClient();

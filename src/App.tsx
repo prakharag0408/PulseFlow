@@ -35,7 +35,7 @@ export default function App() {
   const [showChain, setShowChain] = useState(true);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.7.1');
+  const [appVersion, setAppVersion] = useState('1.7.2');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update
@@ -160,6 +160,8 @@ export default function App() {
   const {
     snapshot,
     backendOnline,
+    activeBroker,
+    setActiveBroker,
     dhanStatus,
     logs,
     addBaseline,
@@ -219,6 +221,7 @@ export default function App() {
         activeSymbol={activeSymbol}
         onSelectSymbol={setActiveSymbol}
         sourceMode={sourceMode}
+        activeBrokerName={activeBroker.shortName}
         backendOnline={backendOnline}
         alertsOn={alertsOn}
         onToggleAlerts={() => setAlertsOn((v) => !v)}
@@ -405,6 +408,7 @@ export default function App() {
         onChangeRefresh={setRefreshSec}
         backendOnline={backendOnline}
         dhanStatus={dhanStatus}
+        onBrokerChanged={setActiveBroker}
         onSaveDhan={saveDhanConfig}
         onTestDhan={testDhanConnection}
         onRenewDhan={renewDhanToken}
