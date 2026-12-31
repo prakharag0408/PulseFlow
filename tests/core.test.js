@@ -365,6 +365,12 @@ test('evaluateToolCapabilities detects portfolio-only Sharekhan tools and Univer
 
   const marketCaps = evaluateToolCapabilities([{ name: 'market', description: 'quotes' }]);
   assert.equal(marketCaps.hasMarketDataTools, true);
+  assert.equal(marketCaps.hasOptionChainTool, true);
+
+  const quoteOnlyCaps = evaluateToolCapabilities([{ name: 'get_quote', description: 'ltp' }]);
+  assert.equal(quoteOnlyCaps.hasMarketDataTools, true);
+  assert.equal(quoteOnlyCaps.hasQuoteTool, true);
+  assert.equal(quoteOnlyCaps.hasOptionChainTool, false);
 
   const client = new UniversalMcpClient();
   let rejected = false;

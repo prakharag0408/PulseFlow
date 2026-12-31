@@ -41,17 +41,36 @@ function getBrokerAuthDir(brokerId) {
   return dir;
 }
 
+function killProcessTree(proc) {
+  if (!proc) return;
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else {
+      proc.kill();
+    }
+  } catch {
+    // ignore already-exited process
+  }
+}
+
 const MARKET_TOOL_NAME_RE = /(market|quote|ltp|price|hist|candle|ohlc|option.?chain|chain|intraday|ticker|feed)/i;
 const NON_MARKET_NAME_RE = /(order|trade|position|holding|margin|fund|mutual|profile|login|logout|alert|gtt|portfolio|research)/i;
 
 export function evaluateToolCapabilities(tools) {
   const list = Array.isArray(tools) ? tools : [];
-  const hasMarketDataTools = list.some((t) => {
-    const n = String(t?.name || '');
-    return MARKET_TOOL_NAME_RE.test(n) && !NON_MARKET_NAME_RE.test(n);
-  });
+  const marketNames = list
+    .map((t) => String(t?.name || ''))
+    .filter((n) => MARKET_TOOL_NAME_RE.test(n) && !NON_MARKET_NAME_RE.test(n));
+  const hasMarketDataTools = marketNames.length > 0;
+  const hasOptionChainTool = marketNames.some((n) => n === 'market' || /option.?chain|chain/i.test(n));
+  const hasQuoteTool = marketNames.some((n) => n === 'market' || /quote|ltp|price|ticker/i.test(n));
+  const hasHistoryTool = marketNames.some((n) => n === 'market' || /hist|candle|ohlc|intraday/i.test(n));
   const hasLoginTool = list.some((t) => /^login$/i.test(String(t?.name || '')));
-  return { hasMarketDataTools, hasLoginTool };
+  return { hasMarketDataTools, hasOptionChainTool, hasQuoteTool, hasHistoryTool, hasLoginTool };
 }
 
 function summarizeMcpError(raw, brokerName) {
@@ -86,6 +105,7 @@ export class UniversalMcpClient {
     this.pending = new Map();
     this.tools = [];
     this.lastError = null;
+    this.lastAuthUrl = null;
     this.loadConfig();
   }
 
@@ -229,7 +249,9 @@ export class UniversalMcpClient {
     const marketDataWarning =
       !isBuiltin && this.ready && !caps.hasMarketDataTools
         ? `${eff.broker.name}: no live market quotes, candles, or option chain tools detected.`
-        : null;
+        : !isBuiltin && this.ready && caps.hasMarketDataTools && !caps.hasOptionChainTool
+          ? `${eff.broker.name} has live quote/market tools, but no option chain tool — showing real NSE/BSE chart alongside it.`
+          : null;
     return {
       ok: true,
       activeBrokerId: this.activeBrokerId,
@@ -243,7 +265,11 @@ export class UniversalMcpClient {
       hasAuthHeader: Boolean(eff?.hasAuthHeader),
       tools: activeTools.map((t) => t.name),
       hasMarketDataTools: isBuiltin ? true : caps.hasMarketDataTools,
+      hasOptionChainTool: isBuiltin ? true : caps.hasOptionChainTool,
+      hasQuoteTool: isBuiltin ? true : caps.hasQuoteTool,
+      hasHistoryTool: isBuiltin ? true : caps.hasHistoryTool,
       hasLoginTool: caps.hasLoginTool,
+      authUrl: this.lastAuthUrl,
       marketDataWarning,
       lastError: this.lastError,
     };
@@ -286,7 +312,8 @@ export class UniversalMcpClient {
       if (validated.transport === 'remote-http') {
         bin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
         const remotePkg = eff.broker.mcpRemotePkg || 'mcp-remote';
-        args = ['-y', remotePkg, validated.url, '--silent'];
+        // Omit --silent so we can capture the real OAuth login URL and surface a clickable fallback link in UI
+        args = ['-y', remotePkg, validated.url];
         if (validated.authHeader) {
           args.push('--header', process.platform === 'win32' ? `"Authorization:${validated.authHeader}"` : `Authorization:${validated.authHeader}`);
         }
@@ -306,8 +333,14 @@ export class UniversalMcpClient {
       this.proc = proc;
 
       let stderrTail = '';
+      this.lastAuthUrl = null;
       proc.stderr.on('data', (chunk) => {
-        stderrTail = `${stderrTail}${chunk.toString()}`.slice(-500);
+        const text = chunk.toString();
+        stderrTail = `${stderrTail}${text}`.slice(-900);
+        if (this.proc === proc && !this.lastAuthUrl) {
+          const m = stderrTail.match(/https:\/\/[^\s"'<>]+(?:oauth|authorize|login|auth)[^\s"'<>]*/i);
+          if (m) this.lastAuthUrl = m[0];
+        }
       });
 
       const rl = readline.createInterface({ input: proc.stdout, terminal: false });
@@ -369,6 +402,7 @@ export class UniversalMcpClient {
           this.tools = Array.isArray(listed?.tools) ? listed.tools : [];
           this.ready = true;
           this.lastError = null;
+          this.lastAuthUrl = null;
           resolve(this.tools);
         })
         .catch((err) => {
@@ -495,17 +529,15 @@ export class UniversalMcpClient {
     this.ready = false;
     this.initPromise = null;
     this.tools = [];
+    this.lastAuthUrl = null;
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
       entry.reject(new Error('Broker MCP connection cancelled'));
     }
     this.pending.clear();
-    try {
-      oldProc?.kill();
-    } catch {
-      // ignore
-    }
+    killProcessTree(oldProc);
   }
 }
 
 export const universalMcpClient = new UniversalMcpClient();
+process.once('exit', () => universalMcpClient.stop());

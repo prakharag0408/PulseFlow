@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.5',
+    date: '31 Dec 2026',
+    highlights: [
+      'FIXED BROKER LOGIN HANGS (ALL BROKERS): Windows stop() previously left child mcp-remote processes orphaned holding every broker\'s OAuth callback port (44528, 24802, 5283, 32130, 12546, 17109, 24903). Now uses taskkill /T /F tree cleanup on switch, cancel, logout & app exit',
+      'LIVE CLICKABLE LOGIN LINK & CANCEL BUTTON: captures each broker\'s real OAuth login URL and shows a clickable "Open Login Page ↗" button inside Data Feeds if your browser didn\'t pop forward automatically, plus a Cancel button while logging in',
+      'NO MORE BLANK CHARTS ON NON-OPTION-CHAIN BROKERS (Groww, Sharekhan, IndianAPI, etc.): automatically keeps real NSE/BSE candles visible on the chart while showing an honest message inside Option Chain when the connected broker MCP lacks an option chain tool',
+    ],
+  },
+  {
     version: '1.7.4',
     date: '31 Dec 2026',
     highlights: [

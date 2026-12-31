@@ -88,8 +88,10 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
   const [discoveredTools, setDiscoveredTools] = useState<string[]>([]);
   const [marketDataWarning, setMarketDataWarning] = useState<string | null>(null);
+  const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [brokerHighlight, setBrokerHighlight] = useState(0);
   const brokerMenuRef = useRef<HTMLDivElement>(null);
+  const authPollRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open || !backendOnline) return;
@@ -116,6 +118,12 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
       }
     })();
   }, [open, backendOnline]);
+
+  useEffect(() => {
+    return () => {
+      if (authPollRef.current != null) window.clearInterval(authPollRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -192,11 +200,24 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   const handleKiteLogin = async () => {
     setKiteBusy(true);
     setMarketDataWarning(null);
+    setAuthUrl(null);
     setKiteMsg(
       selectedBroker.status === 'gateway'
-        ? `Opening Quantplay Connect in your browser (wait up to 3 min to finish login)...`
+        ? 'Opening Quantplay Connect in your browser (wait up to 3 min to finish login)...'
         : `Opening ${selectedBroker.shortName} login in your browser (wait up to 3 min to finish login)...`
     );
+    if (authPollRef.current != null) window.clearInterval(authPollRef.current);
+    if (!selectedBroker.builtin) {
+      authPollRef.current = window.setInterval(async () => {
+        try {
+          const sr = await fetch('/api/mcp/status');
+          const sd = await sr.json();
+          if (sd?.authUrl) setAuthUrl(sd.authUrl);
+        } catch {
+          // ignore
+        }
+      }, 1200);
+    }
     try {
       const payload =
         selectedBroker.builtin
@@ -219,6 +240,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
       if (data?.tools && Array.isArray(data.tools)) setDiscoveredTools(data.tools);
       setMarketDataWarning(data?.marketDataWarning || null);
       if (data?.connected || (selectedBroker.builtin && data?.ok)) {
+        setAuthUrl(null);
         setKiteMsg(
           data?.message ||
             (selectedBroker.builtin ? 'Connected to your Kite account!' : `Connected to ${selectedBroker.name}!`)
@@ -235,11 +257,20 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
     } catch (err) {
       setKiteMsg(err instanceof Error ? err.message : 'Could not connect to broker MCP.');
     } finally {
+      if (authPollRef.current != null) {
+        window.clearInterval(authPollRef.current);
+        authPollRef.current = null;
+      }
       setKiteBusy(false);
     }
   };
 
   const handleKiteLogout = async () => {
+    if (authPollRef.current != null) {
+      window.clearInterval(authPollRef.current);
+      authPollRef.current = null;
+    }
+    setAuthUrl(null);
     setKiteBusy(true);
     try {
       const res = await fetch('/api/mcp/disconnect', {
@@ -405,11 +436,11 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                       : `Login to ${selectedBroker.shortName}`}
                 </button>
                 <button
-                  disabled={kiteBusy || !backendOnline}
+                  disabled={!backendOnline}
                   onClick={handleKiteLogout}
                   className="rounded border border-[#2b3a4f] bg-[#131b26] px-2.5 py-1 text-[10.5px] text-slate-300 hover:text-white disabled:opacity-45 cursor-pointer"
                 >
-                  Sign Out
+                  {kiteBusy ? 'Cancel' : 'Sign Out'}
                 </button>
               </div>
             </div>
@@ -606,6 +637,19 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
             {marketDataWarning && (
               <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1.5 text-[10.5px] text-amber-200">
                 ⚠ {marketDataWarning} Keep Zerodha Kite or DhanHQ active for live charts &amp; option chains.
+              </div>
+            )}
+            {authUrl && authUrl.startsWith('https://') && (
+              <div className="flex items-center justify-between gap-2 rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-[10.5px]">
+                <span className="text-cyan-200">Browser didn&apos;t open automatically?</span>
+                <a
+                  href={authUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="shrink-0 rounded bg-cyan-600 px-2 py-0.5 font-bold text-white hover:bg-cyan-500"
+                >
+                  Open Login Page ↗
+                </a>
               </div>
             )}
             {kiteMsg && <div className="text-[10.5px] text-cyan-300 font-mono break-words">{kiteMsg}</div>}

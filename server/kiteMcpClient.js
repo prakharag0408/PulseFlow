@@ -725,10 +725,21 @@ export class KiteMcpClient {
   }
 
   stop() {
-    try { this.proc?.kill(); } catch { /* ignore */ }
+    const oldProc = this.proc;
     this.proc = null;
     this.ready = false;
+    this.initPromise = null;
+    try {
+      if (oldProc && process.platform === 'win32' && oldProc.pid) {
+        spawn('taskkill', ['/pid', String(oldProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      } else {
+        oldProc?.kill();
+      }
+    } catch {
+      /* ignore */
+    }
   }
 }
 
 export const kiteMcpClient = new KiteMcpClient();
+process.once('exit', () => kiteMcpClient.stop());

@@ -318,6 +318,23 @@ export function useMarketFeed(
         })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null);
+
+        // If an external broker MCP lacks candles/option-chain tools (e.g. Groww, Sharekhan, IndianAPI),
+        // keep real NSE/BSE candles visible via /api/chart instead of blanking the chart (never for MCX!).
+        if (isExternalBroker && !chartRes?.candles?.length && info.exchange !== 'MCX') {
+          const fallbackChart = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+            signal: controller.signal,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          if (fallbackChart?.ok && fallbackChart?.candles?.length) {
+            chartRes = {
+              ...fallbackChart,
+              spot: (chartRes?.spot ?? 0) > 0 ? chartRes?.spot : fallbackChart.spot,
+              prevClose: (chartRes?.prevClose ?? 0) > 0 ? chartRes?.prevClose : fallbackChart.prevClose,
+            };
+          }
+        }
       }
     } else {
       // Never route MCX commodities to Yahoo Finance (prevents USD futures leaking into INR MCX!)
@@ -398,7 +415,9 @@ export function useMarketFeed(
     const closedSuffix = !session.isOpen ? ' · Market Closed (EOD)' : '';
     const sourceLabel = ocData
       ? `${ocData.source} + Live Chart${closedSuffix}`
-      : `Real ${info.exchange} Chart Only (Option Chain Unavailable)${closedSuffix}`;
+      : activeBroker.id !== 'zerodha-kite' && sourceMode === 'kite' && chartRes?.ok
+        ? `${activeBroker.shortName} (no option chain tool) + Real ${info.exchange} Chart${closedSuffix}`
+        : `Real ${info.exchange} Chart Only (Option Chain Unavailable)${closedSuffix}`;
 
     const change = Number((realSpot - realPrevClose).toFixed(2));
     const changePct = Number(((change / Math.max(1, realPrevClose)) * 100).toFixed(2));
@@ -479,7 +498,7 @@ export function useMarketFeed(
         lastUpdated: nowIST(),
         sourceLabel,
         isLiveFeed: Boolean(ocData || chartRes?.ok) && session.isOpen,
-        feedError: undefined,
+        feedError: !ocData && errorMsg ? errorMsg : undefined,
       };
     });
     setBackendOnline(true);
