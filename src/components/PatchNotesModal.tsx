@@ -9,6 +9,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.3',
+    date: '31 Dec 2026',
+    highlights: [
+      'FIXED GROWW MCP OAUTH MISMATCH: pinned mcp-remote@0.1.18 for Groww MCP so Groww login opens cleanly instead of failing with api.groww.in vs groww.in issuer mismatch',
+      'FIXED QUANTPLAY GATEWAY TIMEOUTS (Angel One, Kotak Neo, Alice Blue, Shoonya): raised browser OAuth handshake timeout from 22s → 3 min, shared one Quantplay login session across all four brokers, and clearly labeled Quantplay Connect gateway redirect',
+      'SMART SHAREKHAN / PORTFOLIO-ONLY DETECTION: automatically flags connected MCPs that expose account/portfolio tools only (no live quotes or option chain tools) instead of failing silently',
+      'FULL KEYBOARD NAVIGATION + [?] SHORTCUTS GUIDE: Ctrl+K/[/] stock search, [M] MCX menu, Alt+1–5 index switch, ↑↓+Enter in every dropdown, Arrow pan & Shift± vertical zoom on chart, [P] order line, [O] chain, [G] Greeks, [W] writers tab, [B] banner, [D] brokers, [T] TradingView, [L] log, [U] refresh, [Esc] close',
+    ],
+  },
+  {
     version: '1.7.2',
     date: '31 Dec 2026',
     highlights: [

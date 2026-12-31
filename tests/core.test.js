@@ -19,6 +19,7 @@ import { sanitizeField } from '../server/updateService.js';
 import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.js';
 import { BROKER_MCPS, findBrokerMcp, validateMcpConfig } from '../server/brokerMcpRegistry.js';
 import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
+import { evaluateToolCapabilities, UniversalMcpClient } from '../server/universalMcpClient.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -322,14 +323,20 @@ test('brokerMcpRegistry includes verified official endpoints and blocks unsafe U
   assert.equal(findBrokerMcp('dhan-mcp').defaultUrl, 'https://mcp.dhan.co/mcp');
   assert.equal(findBrokerMcp('upstox').defaultUrl, 'https://mcp.upstox.com/mcp');
   assert.equal(findBrokerMcp('groww').defaultUrl, 'https://mcp.groww.in/mcp');
+  assert.equal(findBrokerMcp('groww').mcpRemotePkg, 'mcp-remote@0.1.18');
   assert.equal(findBrokerMcp('fyers').defaultUrl, 'https://mcp.fyers.in/mcp');
   assert.equal(findBrokerMcp('indmoney').defaultUrl, 'https://mcp.indmoney.com/mcp');
   assert.equal(findBrokerMcp('flattrade').defaultUrl, 'https://mcp.flattrade.in/mcp');
   assert.equal(findBrokerMcp('sharekhan').defaultUrl, 'https://mcp.sharekhan.com/mcp');
   assert.equal(findBrokerMcp('angel-one').defaultUrl, 'https://mcp.quantplay.tech/mcp');
+  assert.equal(findBrokerMcp('angel-one').authGroup, 'quantplay');
+  assert.equal(findBrokerMcp('kotak-neo').authGroup, 'quantplay');
+  assert.equal(findBrokerMcp('alice-blue').authGroup, 'quantplay');
+  assert.equal(findBrokerMcp('shoonya').authGroup, 'quantplay');
   assert.equal(findBrokerMcp('custom').defaultUrl, '');
 
   assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://mcp.example.com/mcp' }).ok, true);
+  assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://mcp.example.com/mcp?a=1&b=2' }).ok, false);
   assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'http://mcp.example.com/mcp' }).ok, false);
   assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://169.254.169.254/latest' }).ok, false);
   assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://[::ffff:127.0.0.1]/mcp' }).ok, false);
@@ -343,6 +350,30 @@ test('brokerMcpRegistry includes verified official endpoints and blocks unsafe U
   assert.equal(validateMcpConfig({ transport: 'stdio', command: 'npx -y %COMSPEC%' }).ok, false);
   assert.equal(validateMcpConfig({ transport: 'stdio', command: 'npx -y foo^calc' }).ok, false);
   assert.equal(validateMcpConfig({ transport: 'stdio', command: 'powershell.exe -c whoami' }).ok, false);
+});
+
+test('evaluateToolCapabilities detects portfolio-only Sharekhan tools and UniversalMcpClient.stop rejects pending promises', async () => {
+  const sharekhanTools = [
+    { name: 'Funds', description: 'check market margin' },
+    { name: 'Holdings', description: 'current price' },
+    { name: 'Login', description: 'login' },
+    { name: 'Order_Book', description: 'historical orders and price' },
+  ];
+  const skCaps = evaluateToolCapabilities(sharekhanTools);
+  assert.equal(skCaps.hasMarketDataTools, false);
+  assert.equal(skCaps.hasLoginTool, true);
+
+  const marketCaps = evaluateToolCapabilities([{ name: 'market', description: 'quotes' }]);
+  assert.equal(marketCaps.hasMarketDataTools, true);
+
+  const client = new UniversalMcpClient();
+  let rejected = false;
+  const fakeTimer = setTimeout(() => {}, 60_000);
+  client.pending.set(1, { timer: fakeTimer, resolve: () => {}, reject: () => { rejected = true; } });
+  client.stop();
+  assert.equal(rejected, true);
+  assert.equal(client.pending.size, 0);
+  assert.equal(client.initPromise, null);
 });
 
 test('fetchMcxOptionChain handles futures-only COPPER and avoids midpoint ChgOI sign flipping', async () => {

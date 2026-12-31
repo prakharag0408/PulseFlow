@@ -60,6 +60,8 @@ export const BROKER_MCPS = [
     vendor: 'Groww',
     status: 'official',
     authMode: 'oauth',
+    // shortcut: Groww returns issuer 'https://groww.in' vs expected 'https://api.groww.in/', which newer mcp-remote rejects (track CVE-2026-52001 & unpin once Groww fixes metadata)
+    mcpRemotePkg: 'mcp-remote@0.1.18',
     builtin: false,
     supportsMCX: true,
     supportsOptions: true,
@@ -67,7 +69,7 @@ export const BROKER_MCPS = [
     defaultUrl: 'https://mcp.groww.in/mcp',
     defaultCommand: '',
     docsUrl: 'https://groww.in/trade-api',
-    note: 'Official Groww OAuth MCP — click Login to connect your Groww account.',
+    note: 'Official Groww OAuth MCP — click Login to sign into your Groww account (uses mcp-remote@0.1.18 compatibility mode for Groww OAuth).',
   },
   {
     id: 'fyers',
@@ -137,9 +139,10 @@ export const BROKER_MCPS = [
     id: 'angel-one',
     name: 'Angel One SmartAPI',
     shortName: 'Angel One',
-    vendor: 'Angel One (Quantplay Gateway)',
+    vendor: 'Angel One (via Quantplay)',
     status: 'gateway',
     authMode: 'oauth',
+    authGroup: 'quantplay',
     builtin: false,
     supportsMCX: true,
     supportsOptions: true,
@@ -147,15 +150,16 @@ export const BROKER_MCPS = [
     defaultUrl: 'https://mcp.quantplay.tech/mcp',
     defaultCommand: '',
     docsUrl: 'https://quantplay.tech',
-    note: 'Hosted OAuth MCP gateway for Angel One SmartAPI — click Login and choose Angel One.',
+    note: 'Angel One has no direct hosted MCP, so Login opens Quantplay Connect (free read-only gateway for quotes & option chains) — link Angel One once inside Quantplay.',
   },
   {
     id: 'kotak-neo',
     name: 'Kotak Neo',
     shortName: 'Kotak Neo',
-    vendor: 'Kotak Securities (Quantplay Gateway)',
+    vendor: 'Kotak Securities (via Quantplay)',
     status: 'gateway',
     authMode: 'oauth',
+    authGroup: 'quantplay',
     builtin: false,
     supportsMCX: true,
     supportsOptions: true,
@@ -163,15 +167,16 @@ export const BROKER_MCPS = [
     defaultUrl: 'https://mcp.quantplay.tech/mcp',
     defaultCommand: '',
     docsUrl: 'https://quantplay.tech',
-    note: 'Hosted OAuth MCP gateway for Kotak Neo — click Login and choose Kotak Neo.',
+    note: 'Kotak Neo has no direct hosted MCP, so Login opens Quantplay Connect (free read-only gateway for quotes & option chains) — shares one login across Angel/Kotak/Alice/Shoonya.',
   },
   {
     id: 'alice-blue',
     name: 'Alice Blue ANT',
     shortName: 'Alice Blue',
-    vendor: 'Alice Blue (Quantplay Gateway)',
+    vendor: 'Alice Blue (via Quantplay)',
     status: 'gateway',
     authMode: 'oauth',
+    authGroup: 'quantplay',
     builtin: false,
     supportsMCX: true,
     supportsOptions: true,
@@ -179,15 +184,16 @@ export const BROKER_MCPS = [
     defaultUrl: 'https://mcp.quantplay.tech/mcp',
     defaultCommand: '',
     docsUrl: 'https://quantplay.tech',
-    note: 'Hosted OAuth MCP gateway for Alice Blue ANT — click Login and choose Alice Blue.',
+    note: 'Alice Blue has no direct hosted MCP, so Login opens Quantplay Connect (free read-only gateway for quotes & option chains) — shares one login across Angel/Kotak/Alice/Shoonya.',
   },
   {
     id: 'shoonya',
     name: 'Shoonya (Finvasia)',
     shortName: 'Shoonya',
-    vendor: 'Finvasia (Quantplay Gateway)',
+    vendor: 'Finvasia (via Quantplay)',
     status: 'gateway',
     authMode: 'oauth',
+    authGroup: 'quantplay',
     builtin: false,
     supportsMCX: true,
     supportsOptions: true,
@@ -195,7 +201,7 @@ export const BROKER_MCPS = [
     defaultUrl: 'https://mcp.quantplay.tech/mcp',
     defaultCommand: '',
     docsUrl: 'https://quantplay.tech',
-    note: 'Hosted OAuth MCP gateway for Shoonya — click Login and choose Shoonya.',
+    note: 'Shoonya has no direct hosted MCP, so Login opens Quantplay Connect (free read-only gateway for quotes & option chains) — shares one login across Angel/Kotak/Alice/Shoonya.',
   },
   {
     id: 'indianapi',
@@ -263,6 +269,9 @@ export function validateMcpConfig({ transport = 'remote-http', url = '', command
     }
     if (PRIVATE_HOST_RE.test(parsed.hostname)) {
       return { ok: false, error: 'Private/loopback hosts are blocked for remote HTTPS MCP URLs. Use Local stdio for local servers.' };
+    }
+    if (/[&%^!"<>()|;`$]/.test(parsed.toString())) {
+      return { ok: false, error: 'Remote MCP URL contains unsafe query or shell characters.' };
     }
     return { ok: true, transport: mode, url: parsed.toString(), command: '', authHeader: cleanHeader };
   }

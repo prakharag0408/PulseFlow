@@ -18,6 +18,7 @@ interface InteractiveChartProps {
   onToggleBaselineState: (id: string) => void;
   onOpenTradingView: () => void;
   onRefreshLive: () => void;
+  shortcutsDisabled?: boolean;
   onGripDragStart?: () => void;
   onGripDragEnd?: () => void;
 }
@@ -45,6 +46,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   onToggleBaselineState,
   onOpenTradingView,
   onRefreshLive,
+  shortcutsDisabled = false,
   onGripDragStart,
   onGripDragEnd,
 }) => {
@@ -772,25 +774,67 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     return () => el.removeEventListener('wheel', onNativeWheel);
   }, [scheduleDraw]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (pan arrows, zoom X/Y, DH/DL toggle, Order Line quick-place)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (showOrderMenu && e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setShowOrderMenu(false);
+        return;
+      }
+      if (shortcutsDisabled) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'r' || e.key === 'R') {
         viewRef.current = { visibleCount: 44, panOffset: 0, pricePanOffset: 0, priceScaleZoom: 1 };
         scheduleDraw();
       } else if (e.key === '+' || e.key === '=') {
-        viewRef.current.visibleCount = Math.max(8, viewRef.current.visibleCount - 6);
+        if (e.shiftKey) {
+          viewRef.current.priceScaleZoom = Math.min(5, viewRef.current.priceScaleZoom * 1.18);
+        } else {
+          viewRef.current.visibleCount = Math.max(8, viewRef.current.visibleCount - 6);
+        }
         scheduleDraw();
-      } else if (e.key === '-') {
-        viewRef.current.visibleCount = Math.min(Math.max(20, snapshotRef.current.candles.length), viewRef.current.visibleCount + 6);
+      } else if (e.key === '-' || e.key === '_') {
+        if (e.shiftKey) {
+          viewRef.current.priceScaleZoom = Math.max(0.25, viewRef.current.priceScaleZoom * 0.85);
+        } else {
+          viewRef.current.visibleCount = Math.min(Math.max(20, snapshotRef.current.candles.length), viewRef.current.visibleCount + 6);
+        }
         scheduleDraw();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        viewRef.current.panOffset += 3;
+        scheduleDraw();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        viewRef.current.panOffset -= 3;
+        scheduleDraw();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        viewRef.current.pricePanOffset += layoutRef.current.priceSpan * 0.06;
+        scheduleDraw();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        viewRef.current.pricePanOffset -= layoutRef.current.priceSpan * 0.06;
+        scheduleDraw();
+      } else if (e.key === 'h' || e.key === 'H') {
+        setShowKeyLevels((v) => !v);
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        setOrderPrice(snapshotRef.current.spot > 0 ? snapshotRef.current.spot.toFixed(0) : '');
+        setShowOrderMenu((v) => !v);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [scheduleDraw]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [scheduleDraw, showOrderMenu, shortcutsDisabled]);
+
+  useEffect(() => {
+    scheduleDraw();
+  }, [showKeyLevels, scheduleDraw]);
 
   useEffect(() => {
     if (!snapshot.marketOpen && !snapshot.sourceLabel.includes('Sim')) {
@@ -1049,9 +1093,16 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                   </button>
                 </div>
                 <input
+                  autoFocus
                   type="number"
                   value={orderPrice}
                   onChange={(e) => setOrderPrice(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      submitBaseline();
+                    }
+                  }}
                   className="w-full rounded border border-[#243244] bg-[#0a0f16] px-2 py-1 font-mono text-xs text-white outline-none focus:border-emerald-500"
                 />
                 <button

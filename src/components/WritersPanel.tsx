@@ -5,6 +5,8 @@ import { MarketSnapshot, WriterCard } from '../types/market';
 interface WritersPanelProps {
   snapshot: MarketSnapshot;
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
+  tab?: 'CALL' | 'PUT' | 'BOTH';
+  onChangeTab?: (tab: 'CALL' | 'PUT' | 'BOTH') => void;
 }
 
 const formatPnL = (cr: number): string => {
@@ -171,8 +173,15 @@ const WriterCardItem: React.FC<{ card: WriterCard; symbolName: string }> = ({ ca
   );
 };
 
-export const WritersPanel: React.FC<WritersPanelProps> = ({ snapshot, dragHandleProps }) => {
-  const [tab, setTab] = useState<'CALL' | 'PUT' | 'BOTH'>('BOTH');
+export const WritersPanel: React.FC<WritersPanelProps> = ({
+  snapshot,
+  dragHandleProps,
+  tab: controlledTab,
+  onChangeTab,
+}) => {
+  const [localTab, setLocalTab] = useState<'CALL' | 'PUT' | 'BOTH'>('BOTH');
+  const tab = controlledTab ?? localTab;
+  const setTab = (next: 'CALL' | 'PUT' | 'BOTH') => (onChangeTab ? onChangeTab(next) : setLocalTab(next));
 
   return (
     <section className="terminal-panel flex flex-col overflow-hidden flex-1 min-h-0">

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Download,
   ExternalLink,
+  Keyboard,
   ScrollText,
   Search,
   TrendingUp,
@@ -27,6 +28,9 @@ interface HeaderBarProps {
   onOpenDataSource: () => void;
   onOpenTradingView: () => void;
   onOpenPatchNotes: () => void;
+  onOpenShortcuts?: () => void;
+  stockOpenTrigger?: number;
+  mcxOpenTrigger?: number;
   logCount: number;
 }
 
@@ -43,12 +47,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onOpenDataSource,
   onOpenTradingView,
   onOpenPatchNotes,
+  onOpenShortcuts,
+  stockOpenTrigger = 0,
+  mcxOpenTrigger = 0,
   logCount,
 }) => {
   const [clock, setClock] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mcxOpen, setMcxOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [stockHi, setStockHi] = useState(0);
+  const [mcxHi, setMcxHi] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<{
     currentVersion: string;
     latestVersion: string;
@@ -125,6 +134,51 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     const id = setInterval(update, 1000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (stockOpenTrigger > 0) {
+      setMcxOpen(false);
+      setPickerOpen(true);
+      setStockHi(0);
+    }
+  }, [stockOpenTrigger]);
+
+  useEffect(() => {
+    if (mcxOpenTrigger > 0) {
+      setPickerOpen(false);
+      setMcxOpen(true);
+      setMcxHi(0);
+    }
+  }, [mcxOpenTrigger]);
+
+  useEffect(() => {
+    if (!pickerOpen && !mcxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setPickerOpen(false);
+        setMcxOpen(false);
+      } else if (mcxOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setMcxHi((i) => Math.min(MCX_COMMODITIES.length - 1, i + 1));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setMcxHi((i) => Math.max(0, i - 1));
+        } else if (e.key === 'Enter' && MCX_COMMODITIES[mcxHi]) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          onSelectSymbol(MCX_COMMODITIES[mcxHi].symbol);
+          setMcxOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [pickerOpen, mcxOpen, mcxHi, onSelectSymbol]);
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -229,26 +283,46 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     <input
                       autoFocus
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder="Search NIFTY, SENSEX, RELIANCE, DLF..."
+                      onChange={(e) => {
+                        setQuery(e.target.value);
+                        setStockHi(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setStockHi((i) => Math.min(Math.max(0, filteredSymbols.length - 1), i + 1));
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setStockHi((i) => Math.max(0, i - 1));
+                        } else if (e.key === 'Enter' && filteredSymbols[stockHi]) {
+                          e.preventDefault();
+                          onSelectSymbol(filteredSymbols[stockHi].symbol);
+                          setPickerOpen(false);
+                          setQuery('');
+                        }
+                      }}
+                      placeholder="Search NIFTY, SENSEX, RELIANCE... (↑↓ Enter)"
                       className="w-full rounded-md border border-[#223042] bg-[#0a0f16] py-1.5 pl-8 pr-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500/60"
                     />
                   </div>
                   <div className="max-h-64 overflow-y-auto space-y-0.5">
-                    {filteredSymbols.map((s) => {
+                    {filteredSymbols.map((s, idx) => {
                       const banned = bannedSymbols.has(s.symbol.toUpperCase());
                       return (
                         <button
                           key={s.symbol}
+                          onMouseEnter={() => setStockHi(idx)}
                           onClick={() => {
                             onSelectSymbol(s.symbol);
                             setPickerOpen(false);
                             setQuery('');
                           }}
                           className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                            s.symbol === activeSymbol
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'text-slate-300 hover:bg-[#18212e]'
+                            idx === stockHi
+                              ? 'bg-emerald-500/25 text-white ring-1 ring-emerald-500/40'
+                              : s.symbol === activeSymbol
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'text-slate-300 hover:bg-[#18212e]'
                           }`}
                         >
                           <div className="min-w-0 pr-2">
@@ -299,17 +373,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     </span>
                   </div>
                   <div className="max-h-64 overflow-y-auto space-y-0.5">
-                    {MCX_COMMODITIES.map((c) => (
+                    {MCX_COMMODITIES.map((c, idx) => (
                       <button
                         key={c.symbol}
+                        onMouseEnter={() => setMcxHi(idx)}
                         onClick={() => {
                           onSelectSymbol(c.symbol);
                           setMcxOpen(false);
                         }}
                         className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                          c.symbol === activeSymbol
-                            ? 'bg-amber-500/20 text-amber-200'
-                            : 'text-slate-300 hover:bg-[#18212e]'
+                          idx === mcxHi
+                            ? 'bg-amber-500/30 text-white ring-1 ring-amber-400/45'
+                            : c.symbol === activeSymbol
+                              ? 'bg-amber-500/20 text-amber-200'
+                              : 'text-slate-300 hover:bg-[#18212e]'
                         }`}
                       >
                         <div>
@@ -524,15 +601,25 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.7.2'}`}
+                  : `v${updateInfo?.currentVersion || '1.7.3'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}
-            title="View What's New / Patch Notes"
+            title="View What's New / Patch Notes (N)"
             className="hidden sm:inline-flex items-center rounded border border-[#243244] bg-[#121923] px-2 py-0.5 text-[10.5px] text-slate-300 hover:text-emerald-300 cursor-pointer"
           >
             Notes
           </button>
+          {onOpenShortcuts && (
+            <button
+              onClick={onOpenShortcuts}
+              title="Keyboard Shortcuts (?)"
+              className="hidden sm:inline-flex items-center gap-1 rounded border border-[#243244] bg-[#121923] px-1.5 py-0.5 text-[10.5px] text-slate-300 hover:text-cyan-300 cursor-pointer"
+            >
+              <Keyboard className="h-3 w-3" />
+              <span>?</span>
+            </button>
+          )}
 
           {/* Connect to TradingView button */}
           <button

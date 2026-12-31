@@ -5,6 +5,8 @@ interface OptionChainTableProps {
   snapshot: MarketSnapshot;
   onAddBaseline: (baseline: Omit<OrderBaseline, 'id' | 'timestamp'>) => void;
   maxHeightPx?: number;
+  showGreeks?: boolean;
+  onToggleGreeks?: () => void;
 }
 
 const fmtOI = (n: number) => {
@@ -29,8 +31,12 @@ export const OptionChainTable: React.FC<OptionChainTableProps> = ({
   snapshot,
   onAddBaseline,
   maxHeightPx = 440,
+  showGreeks: controlledGreeks,
+  onToggleGreeks,
 }) => {
-  const [showGreeks, setShowGreeks] = useState(true);
+  const [localGreeks, setLocalGreeks] = useState(true);
+  const showGreeks = controlledGreeks ?? localGreeks;
+  const setShowGreeks = () => (onToggleGreeks ? onToggleGreeks() : setLocalGreeks((v) => !v));
   const maxCallOI = Math.max(1, ...snapshot.optionChain.map((r) => r.callOI));
   const maxPutOI = Math.max(1, ...snapshot.optionChain.map((r) => r.putOI));
   const maxThetaPool = Math.max(0.01, ...snapshot.optionChain.map((r) => r.thetaPoolLakhs || 0));
@@ -49,7 +55,7 @@ export const OptionChainTable: React.FC<OptionChainTableProps> = ({
 
         <div className="flex items-center gap-2 text-[11px]">
           <button
-            onClick={() => setShowGreeks((v) => !v)}
+            onClick={setShowGreeks}
             className={`rounded border px-2 py-0.5 font-medium cursor-pointer ${
               showGreeks
                 ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'

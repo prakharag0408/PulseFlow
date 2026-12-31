@@ -28,7 +28,10 @@ function getBaseDir() {
 const CONFIG_FILE = path.join(getBaseDir(), 'broker-mcp-config.json');
 
 function getBrokerAuthDir(brokerId) {
-  const safeId = String(brokerId || 'custom').replace(/[^a-zA-Z0-9_-]/g, '');
+  const spec = findBrokerMcp(brokerId);
+  // Shared OAuth dir for multi-broker gateway (e.g. Quantplay: Angel One / Kotak / Alice Blue / Shoonya)
+  const key = spec?.authGroup || brokerId || 'custom';
+  const safeId = String(key).replace(/[^a-zA-Z0-9_-]/g, '');
   const dir = path.join(getBaseDir(), 'mcp-auth', safeId);
   try {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -36,6 +39,30 @@ function getBrokerAuthDir(brokerId) {
     return path.join(os.tmpdir(), `pulseflow-mcp-${safeId}`);
   }
   return dir;
+}
+
+const MARKET_TOOL_NAME_RE = /(market|quote|ltp|price|hist|candle|ohlc|option.?chain|chain|intraday|ticker|feed)/i;
+const NON_MARKET_NAME_RE = /(order|trade|position|holding|margin|fund|mutual|profile|login|logout|alert|gtt|portfolio|research)/i;
+
+export function evaluateToolCapabilities(tools) {
+  const list = Array.isArray(tools) ? tools : [];
+  const hasMarketDataTools = list.some((t) => {
+    const n = String(t?.name || '');
+    return MARKET_TOOL_NAME_RE.test(n) && !NON_MARKET_NAME_RE.test(n);
+  });
+  const hasLoginTool = list.some((t) => /^login$/i.test(String(t?.name || '')));
+  return { hasMarketDataTools, hasLoginTool };
+}
+
+function summarizeMcpError(raw, brokerName) {
+  const s = String(raw || `${brokerName} connection failed`).replace(/\s+/g, ' ').trim();
+  if (s.includes("kind: 'metadata'") || s.includes('issuer')) {
+    return `${brokerName} OAuth metadata mismatch (${s.match(/expected: '[^']+'.*received: '[^']+'/)?.[0] || 'issuer mismatch'}).`;
+  }
+  if (s.includes('timeout (initialize)')) {
+    return `${brokerName} browser login timed out after 3 min. Click Login again and complete authorization in the browser tab.`;
+  }
+  return s.slice(0, 220);
 }
 
 function parseMaybeJson(text) {
@@ -128,6 +155,7 @@ export class UniversalMcpClient {
         supportsMCX: b.supportsMCX,
         supportsOptions: b.supportsOptions,
         transport: saved.transport || b.transport,
+        authGroup: b.authGroup || null,
         url: saved.url || b.defaultUrl || '',
         command: saved.command || b.defaultCommand || '',
         hasAuthHeader: Boolean(saved.authHeader),
@@ -168,6 +196,12 @@ export class UniversalMcpClient {
   getStatusSync() {
     const eff = this.getEffectiveConfig();
     const isBuiltin = Boolean(eff?.broker?.builtin);
+    const activeTools = this.procBrokerId === this.activeBrokerId ? this.tools : [];
+    const caps = evaluateToolCapabilities(activeTools);
+    const marketDataWarning =
+      !isBuiltin && this.ready && !caps.hasMarketDataTools
+        ? `${eff.broker.name}: no live market quotes, candles, or option chain tools detected.`
+        : null;
     return {
       ok: true,
       activeBrokerId: this.activeBrokerId,
@@ -179,7 +213,10 @@ export class UniversalMcpClient {
       url: eff?.url || '',
       command: eff?.command || '',
       hasAuthHeader: Boolean(eff?.hasAuthHeader),
-      tools: this.procBrokerId === this.activeBrokerId ? this.tools.map((t) => t.name) : [],
+      tools: activeTools.map((t) => t.name),
+      hasMarketDataTools: isBuiltin ? true : caps.hasMarketDataTools,
+      hasLoginTool: caps.hasLoginTool,
+      marketDataWarning,
       lastError: this.lastError,
     };
   }
@@ -220,9 +257,9 @@ export class UniversalMcpClient {
 
       if (validated.transport === 'remote-http') {
         bin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-        args = ['-y', 'mcp-remote', validated.url, '--silent'];
+        const remotePkg = eff.broker.mcpRemotePkg || 'mcp-remote';
+        args = ['-y', remotePkg, validated.url, '--silent'];
         if (validated.authHeader) {
-          // Use --header with env-safe quoting on Windows when Bearer token contains a space
           args.push('--header', process.platform === 'win32' ? `"Authorization:${validated.authHeader}"` : `Authorization:${validated.authHeader}`);
         }
       } else {
@@ -288,16 +325,16 @@ export class UniversalMcpClient {
         {
           protocolVersion: '2024-11-05',
           capabilities: {},
-          clientInfo: { name: 'pulseflow', version: '1.7.2' },
+          clientInfo: { name: 'pulseflow', version: '1.7.3' },
         },
-        22000
+        180_000 // Allow up to 3 minutes for interactive browser OAuth sign-in
       )
         .then(async () => {
           if (this.proc !== proc || proc.killed) {
             throw new Error(`${eff.broker.name} connection superseded`);
           }
           proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-          const listed = await this.rawRequest('tools/list', {}, 12000).catch(() => ({ tools: [] }));
+          const listed = await this.rawRequest('tools/list', {}, 15000).catch(() => ({ tools: [] }));
           if (this.proc !== proc) {
             throw new Error(`${eff.broker.name} connection superseded`);
           }
@@ -307,27 +344,31 @@ export class UniversalMcpClient {
           resolve(this.tools);
         })
         .catch((err) => {
+          const cleanErr = summarizeMcpError(err?.message || stderrTail || err, eff.broker.name);
           if (this.proc === proc) {
-            this.lastError = err.message;
+            this.lastError = cleanErr;
             this.initPromise = null;
             this.stop();
           }
-          reject(err);
+          reject(new Error(cleanErr));
         });
     });
 
     try {
       await this.initPromise;
+      const status = this.getStatusSync();
       return {
-        ...this.getStatusSync(),
-        message: `Connected to ${eff.broker.name} (${this.tools.length} tools discovered).`,
+        ...status,
+        message: status.marketDataWarning
+          ? `Connected to ${eff.broker.name} (${this.tools.length} account tools; no live market feed tools).`
+          : `Connected to ${eff.broker.name} (${this.tools.length} tools discovered).`,
       };
     } catch (err) {
       return {
         ok: false,
         connected: false,
         activeBrokerId: brokerId,
-        error: err instanceof Error ? err.message : String(err),
+        error: summarizeMcpError(err instanceof Error ? err.message : String(err), eff.broker.name),
       };
     }
   }
@@ -349,7 +390,10 @@ export class UniversalMcpClient {
 
   findToolByPattern(patterns) {
     for (const pat of patterns) {
-      const found = this.tools.find((t) => pat.test(t.name) || pat.test(t.description || ''));
+      const found = this.tools.find((t) => {
+        const n = String(t?.name || '');
+        return pat.test(n) && !NON_MARKET_NAME_RE.test(n);
+      });
       if (found) return found;
     }
     return null;
@@ -392,7 +436,10 @@ export class UniversalMcpClient {
 
   disconnect(clearAuth = false, brokerId = this.activeBrokerId) {
     const id = brokerId || this.activeBrokerId;
-    if (this.procBrokerId === id) {
+    const targetSpec = findBrokerMcp(id);
+    const activeSpec = findBrokerMcp(this.procBrokerId);
+    const sameGroup = Boolean(targetSpec?.authGroup && activeSpec?.authGroup === targetSpec.authGroup);
+    if (this.procBrokerId === id || sameGroup) {
       this.stop();
     }
     if (clearAuth && id && id !== 'zerodha-kite') {
@@ -407,19 +454,29 @@ export class UniversalMcpClient {
         // ignore
       }
     }
-    return { ok: true, connected: false, message: `Disconnected from ${findBrokerMcp(id)?.shortName || 'broker MCP'}.` };
+    const label = targetSpec?.authGroup === 'quantplay'
+      ? 'shared Quantplay login (Angel One / Kotak Neo / Alice Blue / Shoonya)'
+      : targetSpec?.shortName || 'broker MCP';
+    return { ok: true, connected: false, message: `Signed out of ${label}.` };
   }
 
   stop() {
-    try {
-      this.proc?.kill();
-    } catch {
-      // ignore
-    }
+    const oldProc = this.proc;
     this.proc = null;
     this.procBrokerId = null;
     this.ready = false;
+    this.initPromise = null;
     this.tools = [];
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('Broker MCP connection cancelled'));
+    }
+    this.pending.clear();
+    try {
+      oldProc?.kill();
+    } catch {
+      // ignore
+    }
   }
 }
 

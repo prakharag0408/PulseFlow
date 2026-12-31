@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { ArrowLeftRight, Table2, Maximize2, ChevronUp, ChevronDown } from 'lucide-react';
 import { DataSourceMode, Timeframe } from './types/market';
 import { useMarketFeed } from './hooks/useMarketFeed';
@@ -12,6 +12,8 @@ import { TradingViewModal } from './components/TradingViewModal';
 import { DataSourceModal } from './components/DataSourceModal';
 import { LogDrawer } from './components/LogDrawer';
 import { PatchNotesModal } from './components/PatchNotesModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { PRIMARY_TABS } from './data/symbols';
 
 const loadNum = (key: string, fallback: number, min: number, max: number) => {
   try {
@@ -35,7 +37,12 @@ export default function App() {
   const [showChain, setShowChain] = useState(true);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.7.2');
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [stockOpenTrigger, setStockOpenTrigger] = useState(0);
+  const [mcxOpenTrigger, setMcxOpenTrigger] = useState(0);
+  const [showGreeks, setShowGreeks] = useState(true);
+  const [writerTab, setWriterTab] = useState<'CALL' | 'PUT' | 'BOTH'>('BOTH');
+  const [appVersion, setAppVersion] = useState('1.7.3');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update
@@ -57,14 +64,16 @@ export default function App() {
     })();
   }, []);
 
-  const dismissPatchNotes = () => {
+  const dismissPatchNotes = useCallback(() => {
     try {
       localStorage.setItem('pulseflow-last-seen-version', appVersion);
     } catch {
       // ignore
     }
     setShowPatchNotes(false);
-  };
+  }, [appVersion]);
+
+  const closeDataSource = useCallback(() => setShowDataSource(false), []);
 
   // Persisted dock order, horizontal split %, chart row height & option chain height
   const [writersOnLeft, setWritersOnLeft] = useState(() => {
@@ -102,22 +111,6 @@ export default function App() {
       // ignore
     }
   }, [writersOnLeft, splitPct, chartRowHeight, chainHeight]);
-
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key === 's' || e.key === 'S') setWritersOnLeft((v) => !v);
-      else if (e.key === '1') setTimeframe('1m');
-      else if (e.key === '2') setTimeframe('3m');
-      else if (e.key === '3') setTimeframe('5m');
-      else if (e.key === '4') setTimeframe('15m');
-      else if (e.key === '5') setTimeframe('1h');
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
 
   // Unified smooth mouse resize handlers for ALL window dividers
   useEffect(() => {
@@ -173,6 +166,71 @@ export default function App() {
     clearLogs,
   } = useMarketFeed(activeSymbol, timeframe, sourceMode, refreshSec, alertsOn);
 
+  const anyModalOpen = showShortcuts || showPatchNotes || showTradingView || showDataSource || showLog;
+
+  // Comprehensive global keyboard shortcuts across the entire terminal (placed after useMarketFeed so refreshLive is initialized)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (e.key === 'Escape') {
+        if (showShortcuts) return setShowShortcuts(false);
+        if (showPatchNotes) return dismissPatchNotes();
+        if (showTradingView) return setShowTradingView(false);
+        if (showDataSource) return closeDataSource();
+        if (showLog) return setShowLog(false);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setStockOpenTrigger((n) => n + 1);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setMcxOpenTrigger((n) => n + 1);
+        return;
+      }
+      if (anyModalOpen || inInput || e.ctrlKey || e.metaKey) return;
+      if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
+        e.preventDefault();
+        const tab = PRIMARY_TABS[Number(e.key) - 1];
+        if (tab) setActiveSymbol(tab);
+        return;
+      }
+      if (e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (e.key === '/') {
+        e.preventDefault();
+        setStockOpenTrigger((n) => n + 1);
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (k === 'm') setMcxOpenTrigger((n) => n + 1);
+      else if (k === 's') setWritersOnLeft((v) => !v);
+      else if (k === 'o') setShowChain((v) => !v);
+      else if (k === 'b') setBannerCollapsed((v) => !v);
+      else if (k === 'a') setAlertsOn((v) => !v);
+      else if (k === 'l') setShowLog((v) => !v);
+      else if (k === 'd') setShowDataSource((v) => !v);
+      else if (k === 't') setShowTradingView((v) => !v);
+      else if (k === 'n') setShowPatchNotes((v) => !v);
+      else if (k === 'g') setShowGreeks((v) => !v);
+      else if (k === 'w') setWriterTab((cur) => (cur === 'BOTH' ? 'CALL' : cur === 'CALL' ? 'PUT' : 'BOTH'));
+      else if (k === 'u') void refreshLive();
+      else if (e.key === '1') setTimeframe('1m');
+      else if (e.key === '2') setTimeframe('3m');
+      else if (e.key === '3') setTimeframe('5m');
+      else if (e.key === '4') setTimeframe('15m');
+      else if (e.key === '5') setTimeframe('1h');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anyModalOpen, showShortcuts, showPatchNotes, showTradingView, showDataSource, showLog, dismissPatchNotes, closeDataSource, refreshLive]);
+
   const handleDockDrop = (zone: 'left' | 'right') => {
     if (dockDragging === 'writers') setWritersOnLeft(zone === 'left');
     else if (dockDragging === 'chart') setWritersOnLeft(zone === 'right');
@@ -189,6 +247,7 @@ export default function App() {
       onToggleBaselineState={toggleBaselineState}
       onOpenTradingView={() => setShowTradingView(true)}
       onRefreshLive={() => void refreshLive()}
+      shortcutsDisabled={anyModalOpen}
       onGripDragStart={() => setDockDragging('chart')}
       onGripDragEnd={() => {
         setDockDragging(null);
@@ -202,6 +261,8 @@ export default function App() {
       <TrendMeterPanel snapshot={snapshot} />
       <WritersPanel
         snapshot={snapshot}
+        tab={writerTab}
+        onChangeTab={setWriterTab}
         dragHandleProps={{
           draggable: true,
           onDragStart: () => setDockDragging('writers'),
@@ -229,6 +290,9 @@ export default function App() {
         onOpenDataSource={() => setShowDataSource(true)}
         onOpenTradingView={() => setShowTradingView(true)}
         onOpenPatchNotes={() => setShowPatchNotes(true)}
+        onOpenShortcuts={() => setShowShortcuts(true)}
+        stockOpenTrigger={stockOpenTrigger}
+        mcxOpenTrigger={mcxOpenTrigger}
         logCount={logs.length}
       />
 
@@ -377,6 +441,8 @@ export default function App() {
               snapshot={snapshot}
               onAddBaseline={addBaseline}
               maxHeightPx={chainHeight}
+              showGreeks={showGreeks}
+              onToggleGreeks={() => setShowGreeks((v) => !v)}
             />
             <div
               onMouseDown={(e) => beginResize('CHAIN_H', e, chainHeight)}
@@ -390,7 +456,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-[#16202e] bg-[#0a0f16] px-4 py-2 text-center text-[10.5px] text-slate-500">
-        PulseFlow Desktop · Drag any handle bar to resize windows or internal Price / OI / Volume panes · [1-5] Timeframe · [R] Go to Live · [S] Swap Dock
+        PulseFlow Desktop · [Ctrl+K / /] Stocks · [M] MCX · [1-5] TF · [Arrows] Pan · [P] Order · [D] Brokers · [?] All Shortcuts
       </footer>
 
       <TradingViewModal
@@ -401,7 +467,7 @@ export default function App() {
 
       <DataSourceModal
         open={showDataSource}
-        onClose={() => setShowDataSource(false)}
+        onClose={closeDataSource}
         sourceMode={sourceMode}
         onChangeSource={setSourceMode}
         refreshSec={refreshSec}
@@ -426,6 +492,11 @@ export default function App() {
         previousVersion={prevVersion}
         currentVersion={appVersion}
         onClose={dismissPatchNotes}
+      />
+
+      <ShortcutsModal
+        open={showShortcuts}
+        onClose={() => setShowShortcuts(false)}
       />
     </div>
   );

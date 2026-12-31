@@ -24,6 +24,7 @@ interface BrokerMcpItem {
   supportsMCX: boolean;
   supportsOptions: boolean;
   transport: 'remote-http' | 'stdio';
+  authGroup?: string | null;
   url: string;
   command: string;
   hasAuthHeader: boolean;
@@ -86,6 +87,8 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   const [mcpAuthHeader, setMcpAuthHeader] = useState('');
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
   const [discoveredTools, setDiscoveredTools] = useState<string[]>([]);
+  const [marketDataWarning, setMarketDataWarning] = useState<string | null>(null);
+  const [brokerHighlight, setBrokerHighlight] = useState(0);
   const brokerMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -106,12 +109,27 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
             setMcpCommand(match.command || '');
           }
           if (Array.isArray(data?.status?.tools)) setDiscoveredTools(data.status.tools);
+          setMarketDataWarning(data?.status?.marketDataWarning || null);
         }
       } catch {
         // leave default Kite view intact
       }
     })();
   }, [open, backendOnline]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (brokerDropdownOpen) setBrokerDropdownOpen(false);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, brokerDropdownOpen, onClose]);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -151,12 +169,14 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
     setSelectedBrokerId(b.id);
     setBrokerDropdownOpen(false);
     setBrokerQuery('');
+    setBrokerHighlight(0);
     setMcpTransport(b.transport || 'remote-http');
     setMcpUrl(b.url || '');
     setMcpCommand(b.command || '');
     setMcpAuthHeader('');
     setShowAdvancedEndpoint(b.id === 'custom');
     setDiscoveredTools([]);
+    setMarketDataWarning(null);
     setKiteMsg(null);
     if (b.builtin || b.url) {
       await fetch('/api/mcp/select', {
@@ -171,7 +191,12 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
 
   const handleKiteLogin = async () => {
     setKiteBusy(true);
-    setKiteMsg(`Opening ${selectedBroker.shortName} login in your browser...`);
+    setMarketDataWarning(null);
+    setKiteMsg(
+      selectedBroker.status === 'gateway'
+        ? `Opening Quantplay Connect in your browser (wait up to 3 min to finish login)...`
+        : `Opening ${selectedBroker.shortName} login in your browser (wait up to 3 min to finish login)...`
+    );
     try {
       const payload =
         selectedBroker.builtin
@@ -192,6 +217,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (data?.tools && Array.isArray(data.tools)) setDiscoveredTools(data.tools);
+      setMarketDataWarning(data?.marketDataWarning || null);
       if (data?.connected || (selectedBroker.builtin && data?.ok)) {
         setKiteMsg(
           data?.message ||
@@ -223,6 +249,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       setDiscoveredTools([]);
+      setMarketDataWarning(null);
       setKiteMsg(data?.message || `Signed out of ${selectedBroker.shortName}.`);
     } finally {
       setKiteBusy(false);
@@ -422,8 +449,23 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                     <input
                       autoFocus
                       value={brokerQuery}
-                      onChange={(e) => setBrokerQuery(e.target.value)}
-                      placeholder="Search broker MCP (Kite, Dhan, Upstox, Angel, Fyers, MCX...)"
+                      onChange={(e) => {
+                        setBrokerQuery(e.target.value);
+                        setBrokerHighlight(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setBrokerHighlight((i) => Math.min(Math.max(0, filteredBrokers.length - 1), i + 1));
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setBrokerHighlight((i) => Math.max(0, i - 1));
+                        } else if (e.key === 'Enter' && filteredBrokers[brokerHighlight]) {
+                          e.preventDefault();
+                          void handlePickBroker(filteredBrokers[brokerHighlight]);
+                        }
+                      }}
+                      placeholder="Search broker MCP (↑↓ Enter)..."
                       className="w-full rounded border border-[#223042] bg-[#090d12] py-1.5 pl-7 pr-2 text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500/60"
                     />
                   </div>
@@ -433,15 +475,18 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                         No broker matched — pick &ldquo;Custom Broker MCP&rdquo; to add any URL/command.
                       </div>
                     ) : (
-                      filteredBrokers.map((b) => (
+                      filteredBrokers.map((b, idx) => (
                         <button
                           key={b.id}
                           type="button"
+                          onMouseEnter={() => setBrokerHighlight(idx)}
                           onClick={() => void handlePickBroker(b)}
                           className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
-                            b.id === selectedBrokerId
-                              ? 'bg-emerald-500/15 text-emerald-200'
-                              : 'text-slate-300 hover:bg-[#18212e]'
+                            idx === brokerHighlight
+                              ? 'bg-emerald-500/25 text-white ring-1 ring-emerald-500/40'
+                              : b.id === selectedBrokerId
+                                ? 'bg-emerald-500/15 text-emerald-200'
+                                : 'text-slate-300 hover:bg-[#18212e]'
                           }`}
                         >
                           <div className="min-w-0 pr-2">
@@ -539,7 +584,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
               <span>
                 {selectedBroker.note} Sessions stay isolated in{' '}
                 <code>
-                  %APPDATA%\PulseFlow\{selectedBroker.builtin ? 'kite-auth' : `mcp-auth\\${selectedBroker.id}`}
+                  %APPDATA%\PulseFlow\{selectedBroker.builtin ? 'kite-auth' : `mcp-auth\\${selectedBroker.authGroup || selectedBroker.id}`}
                 </code>
                 .
               </span>
@@ -558,7 +603,12 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                 Tools: {discoveredTools.join(', ')}
               </div>
             )}
-            {kiteMsg && <div className="text-[10.5px] text-cyan-300 font-mono">{kiteMsg}</div>}
+            {marketDataWarning && (
+              <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1.5 text-[10.5px] text-amber-200">
+                ⚠ {marketDataWarning} Keep Zerodha Kite or DhanHQ active for live charts &amp; option chains.
+              </div>
+            )}
+            {kiteMsg && <div className="text-[10.5px] text-cyan-300 font-mono break-words">{kiteMsg}</div>}
           </div>
 
           {/* Dhan API Configuration + 401 Diagnostics + Auto-Renew */}
@@ -608,6 +658,9 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
               <input
                 value={clientId}
                 onChange={(e) => setClientId(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !busy && backendOnline) void handleSaveAndTest();
+                }}
                 placeholder="Dhan Client ID"
                 className="rounded border border-[#243244] bg-[#090d12] px-2.5 py-1.5 font-mono text-xs text-white placeholder-slate-500 outline-none focus:border-cyan-500"
               />
@@ -615,6 +668,9 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                 type="password"
                 value={accessToken}
                 onChange={(e) => setAccessToken(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !busy && backendOnline) void handleSaveAndTest();
+                }}
                 placeholder="Dhan Access Token (24h JWT)"
                 className="rounded border border-[#243244] bg-[#090d12] px-2.5 py-1.5 font-mono text-xs text-white placeholder-slate-500 outline-none focus:border-cyan-500"
               />
