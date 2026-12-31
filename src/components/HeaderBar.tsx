@@ -20,7 +20,6 @@ interface HeaderBarProps {
   activeSymbol: string;
   onSelectSymbol: (sym: string) => void;
   sourceMode: DataSourceMode;
-  activeBrokerName?: string;
   backendOnline: boolean;
   alertsOn: boolean;
   onToggleAlerts: () => void;
@@ -39,7 +38,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   activeSymbol,
   onSelectSymbol,
   sourceMode,
-  activeBrokerName,
   backendOnline,
   alertsOn,
   onToggleAlerts,
@@ -523,7 +521,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <Cable className="h-3 w-3 text-cyan-400" />
             <span>
               {sourceMode === 'kite'
-                ? `${activeBrokerName || 'Kite MCP'} (Live)`
+                ? 'Kite MCP (Live)'
                 : sourceMode === 'nse-mcp'
                   ? 'NSE India MCP'
                   : sourceMode === 'dhan'
@@ -601,7 +599,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.7.6'}`}
+                  : `v${updateInfo?.currentVersion || '1.7.7'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

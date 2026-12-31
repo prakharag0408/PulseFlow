@@ -1,10 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   CheckCircle2,
-  ChevronDown,
   Database,
   KeyRound,
-  Search,
   Server,
   X,
   AlertCircle,
@@ -12,25 +10,6 @@ import {
   Clock,
 } from 'lucide-react';
 import { DataSourceMode, DhanConfigState } from '../types/market';
-
-interface BrokerMcpItem {
-  id: string;
-  name: string;
-  shortName: string;
-  vendor: string;
-  status: 'official' | 'gateway' | 'custom';
-  authMode?: 'oauth' | 'custom';
-  builtin: boolean;
-  supportsMCX: boolean;
-  supportsOptions: boolean;
-  transport: 'remote-http' | 'stdio';
-  authGroup?: string | null;
-  url: string;
-  command: string;
-  hasAuthHeader: boolean;
-  docsUrl: string;
-  note: string;
-}
 
 interface DataSourceModalProps {
   open: boolean;
@@ -41,7 +20,6 @@ interface DataSourceModalProps {
   onChangeRefresh: (sec: number) => void;
   backendOnline: boolean;
   dhanStatus: DhanConfigState;
-  onBrokerChanged?: (broker: { id: string; shortName: string; builtin: boolean }) => void;
   onSaveDhan: (payload: {
     clientId: string;
     accessToken: string;
@@ -61,7 +39,6 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   onChangeRefresh,
   backendOnline,
   dhanStatus,
-  onBrokerChanged,
   onSaveDhan,
   onTestDhan,
   onRenewDhan,
@@ -74,50 +51,9 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   const [renewing, setRenewing] = useState(false);
   const [kiteBusy, setKiteBusy] = useState(false);
   const [kiteMsg, setKiteMsg] = useState<string | null>(null);
+  const [kiteAuthUrl, setKiteAuthUrl] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // Scalable Broker MCP selector state (lives directly inside the Kite / Broker MCP box)
-  const [brokers, setBrokers] = useState<BrokerMcpItem[]>([]);
-  const [selectedBrokerId, setSelectedBrokerId] = useState('zerodha-kite');
-  const [brokerDropdownOpen, setBrokerDropdownOpen] = useState(false);
-  const [brokerQuery, setBrokerQuery] = useState('');
-  const [mcpTransport, setMcpTransport] = useState<'remote-http' | 'stdio'>('remote-http');
-  const [mcpUrl, setMcpUrl] = useState('');
-  const [mcpCommand, setMcpCommand] = useState('');
-  const [mcpAuthHeader, setMcpAuthHeader] = useState('');
-  const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
-  const [discoveredTools, setDiscoveredTools] = useState<string[]>([]);
-  const [marketDataWarning, setMarketDataWarning] = useState<string | null>(null);
-  const [authUrl, setAuthUrl] = useState<string | null>(null);
-  const [brokerHighlight, setBrokerHighlight] = useState(0);
-  const brokerMenuRef = useRef<HTMLDivElement>(null);
   const authPollRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!open || !backendOnline) return;
-    void (async () => {
-      try {
-        const res = await fetch('/api/mcp/brokers');
-        if (!res.ok) return;
-        const data = await res.json();
-        if (Array.isArray(data?.brokers)) {
-          setBrokers(data.brokers);
-          const activeId = String(data.activeBrokerId || 'zerodha-kite');
-          setSelectedBrokerId(activeId);
-          const match = data.brokers.find((b: BrokerMcpItem) => b.id === activeId);
-          if (match) {
-            setMcpTransport(match.transport || 'remote-http');
-            setMcpUrl(match.url || '');
-            setMcpCommand(match.command || '');
-          }
-          if (Array.isArray(data?.status?.tools)) setDiscoveredTools(data.status.tools);
-          setMarketDataWarning(data?.status?.marketDataWarning || null);
-        }
-      } catch {
-        // leave default Kite view intact
-      }
-    })();
-  }, [open, backendOnline]);
 
   useEffect(() => {
     return () => {
@@ -131,131 +67,39 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (brokerDropdownOpen) setBrokerDropdownOpen(false);
-        else onClose();
+        onClose();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, brokerDropdownOpen, onClose]);
-
-  useEffect(() => {
-    const onOutside = (e: MouseEvent) => {
-      if (brokerMenuRef.current && !brokerMenuRef.current.contains(e.target as Node)) {
-        setBrokerDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
-  }, []);
-
-  const selectedBroker = brokers.find((b) => b.id === selectedBrokerId) || {
-    id: 'zerodha-kite',
-    name: 'Zerodha Kite MCP',
-    shortName: 'Kite MCP',
-    vendor: 'Zerodha',
-    status: 'official' as const,
-    builtin: true,
-    supportsMCX: true,
-    supportsOptions: true,
-    transport: 'remote-http' as const,
-    url: 'https://mcp.kite.trade/mcp',
-    command: '',
-    hasAuthHeader: false,
-    docsUrl: 'https://github.com/zerodha/kite-mcp-server',
-    note: 'Built-in default. Isolated per-user OAuth login with zero-delay NSE, BSE & MCX quotes/candles.',
-  };
-
-  const filteredBrokers = brokers.filter(
-    (b) =>
-      b.name.toLowerCase().includes(brokerQuery.toLowerCase()) ||
-      b.vendor.toLowerCase().includes(brokerQuery.toLowerCase()) ||
-      (brokerQuery.toLowerCase().includes('mcx') && b.supportsMCX)
-  );
-
-  const handlePickBroker = async (b: BrokerMcpItem) => {
-    setSelectedBrokerId(b.id);
-    setBrokerDropdownOpen(false);
-    setBrokerQuery('');
-    setBrokerHighlight(0);
-    setMcpTransport(b.transport || 'remote-http');
-    setMcpUrl(b.url || '');
-    setMcpCommand(b.command || '');
-    setMcpAuthHeader('');
-    setShowAdvancedEndpoint(b.id === 'custom');
-    setDiscoveredTools([]);
-    setMarketDataWarning(null);
-    setKiteMsg(null);
-    if (b.builtin || b.url) {
-      await fetch('/api/mcp/select', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brokerId: b.id }),
-      }).catch(() => null);
-      onBrokerChanged?.({ id: b.id, shortName: b.shortName, builtin: b.builtin });
-      onChangeSource('kite');
-    }
-  };
+  }, [open, onClose]);
 
   const handleKiteLogin = async () => {
     setKiteBusy(true);
-    setMarketDataWarning(null);
-    setAuthUrl(null);
-    setKiteMsg(
-      selectedBroker.status === 'gateway'
-        ? 'Opening Quantplay Connect in your browser (wait up to 3 min to finish login)...'
-        : `Opening ${selectedBroker.shortName} login in your browser (wait up to 3 min to finish login)...`
-    );
+    setKiteAuthUrl(null);
+    setKiteMsg('Opening Zerodha Kite login in your browser (complete login & 2FA within 3 min)...');
     if (authPollRef.current != null) window.clearInterval(authPollRef.current);
-    if (!selectedBroker.builtin) {
-      authPollRef.current = window.setInterval(async () => {
-        try {
-          const sr = await fetch('/api/mcp/status');
-          const sd = await sr.json();
-          if (sd?.authUrl) setAuthUrl(sd.authUrl);
-        } catch {
-          // ignore
-        }
-      }, 1200);
-    }
+    authPollRef.current = window.setInterval(async () => {
+      try {
+        const sr = await fetch('/api/kite/status');
+        const sd = await sr.json();
+        if (sd?.authUrl) setKiteAuthUrl(sd.authUrl);
+      } catch {
+        // ignore
+      }
+    }, 1200);
     try {
-      const payload =
-        selectedBroker.builtin
-          ? { brokerId: 'zerodha-kite' }
-          : showAdvancedEndpoint || selectedBroker.id === 'custom'
-            ? {
-                brokerId: selectedBroker.id,
-                transport: mcpTransport,
-                url: mcpUrl.trim(),
-                command: mcpCommand.trim(),
-                authHeader: mcpAuthHeader.trim() || undefined,
-              }
-            : { brokerId: selectedBroker.id };
-      const res = await fetch('/api/mcp/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const res = await fetch('/api/kite/login', { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      if (data?.tools && Array.isArray(data.tools)) setDiscoveredTools(data.tools);
-      setMarketDataWarning(data?.marketDataWarning || null);
-      if (data?.connected || (selectedBroker.builtin && data?.ok)) {
-        setAuthUrl(null);
-        setKiteMsg(
-          data?.message ||
-            (selectedBroker.builtin ? 'Connected to your Kite account!' : `Connected to ${selectedBroker.name}!`)
-        );
-        onBrokerChanged?.({
-          id: selectedBroker.id,
-          shortName: selectedBroker.shortName,
-          builtin: selectedBroker.builtin,
-        });
+      if (data?.connected || data?.ok) {
+        setKiteAuthUrl(null);
+        setKiteMsg(data?.message || 'Connected to your Zerodha Kite account!');
         onChangeSource('kite');
       } else {
-        setKiteMsg(data?.error || 'Complete login in browser or check MCP URL/command, then try again.');
+        setKiteMsg(data?.error || 'Complete Kite login in your browser, then try again.');
       }
     } catch (err) {
-      setKiteMsg(err instanceof Error ? err.message : 'Could not connect to broker MCP.');
+      setKiteMsg(err instanceof Error ? err.message : 'Could not connect to Kite MCP.');
     } finally {
       if (authPollRef.current != null) {
         window.clearInterval(authPollRef.current);
@@ -270,18 +114,12 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
       window.clearInterval(authPollRef.current);
       authPollRef.current = null;
     }
-    setAuthUrl(null);
+    setKiteAuthUrl(null);
     setKiteBusy(true);
     try {
-      const res = await fetch('/api/mcp/disconnect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brokerId: selectedBroker.id, clearAuth: true }),
-      });
+      const res = await fetch('/api/kite/logout', { method: 'POST' });
       const data = await res.json().catch(() => ({}));
-      setDiscoveredTools([]);
-      setMarketDataWarning(null);
-      setKiteMsg(data?.message || `Signed out of ${selectedBroker.shortName}.`);
+      setKiteMsg(data?.message || 'Signed out of Kite MCP.');
     } finally {
       setKiteBusy(false);
     }
@@ -336,7 +174,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
           <div className="flex items-center gap-2">
             <Database className="h-4 w-4 text-cyan-400" />
             <h3 className="text-sm font-bold text-white">
-              Data Feeds · Broker MCPs, MCX &amp; DhanHQ v2
+              Data Feeds · Kite MCP, NSE MCP &amp; DhanHQ v2
             </h3>
           </div>
           <button
@@ -353,8 +191,8 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
             {[
               {
                 id: 'kite' as const,
-                title: `${selectedBroker.shortName}`,
-                desc: 'Broker MCP hub (NSE, BSE & MCX live quotes/candles)',
+                title: 'Kite MCP',
+                desc: 'Zerodha live NSE, BSE & MCX quotes, candles & option chain',
               },
               {
                 id: 'nse-mcp' as const,
@@ -417,11 +255,11 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
             </div>
           </div>
 
-          {/* Broker MCP Connector (Kite built-in + searchable dropdown for ANY broker MCP) */}
-          <div className="rounded-lg border border-emerald-500/25 bg-[#0c1118] p-3 space-y-2.5">
+          {/* Built-in Zerodha Kite MCP Account */}
+          <div className="rounded-lg border border-emerald-500/25 bg-[#0c1118] p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-semibold text-emerald-300">
-                Broker MCP ({selectedBroker.shortName})
+                Zerodha Kite MCP (NSE · BSE · MCX)
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -429,11 +267,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                   onClick={handleKiteLogin}
                   className="rounded bg-emerald-600 px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-emerald-500 disabled:opacity-45 cursor-pointer"
                 >
-                  {kiteBusy
-                    ? 'Opening Login...'
-                    : selectedBroker.builtin
-                      ? 'Login to Kite'
-                      : `Login to ${selectedBroker.shortName}`}
+                  {kiteBusy ? 'Opening Kite Login...' : 'Login to Kite'}
                 </button>
                 <button
                   disabled={!backendOnline}
@@ -444,211 +278,20 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                 </button>
               </div>
             </div>
-
-            {/* Searchable Broker MCP Dropdown */}
-            <div className="relative" ref={brokerMenuRef}>
-              <button
-                type="button"
-                onClick={() => setBrokerDropdownOpen((v) => !v)}
-                className="flex w-full items-center justify-between rounded-md border border-[#243244] bg-[#090d12] px-2.5 py-1.5 text-left text-[11px] text-slate-100 hover:border-emerald-500/50 cursor-pointer"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span className="truncate font-semibold">{selectedBroker.name}</span>
-                  {selectedBroker.status === 'official' && (
-                    <span className="shrink-0 rounded bg-emerald-500/15 border border-emerald-500/35 px-1 py-px font-mono text-[9px] text-emerald-300">
-                      one-click login
-                    </span>
-                  )}
-                  {selectedBroker.status === 'gateway' && (
-                    <span className="shrink-0 rounded bg-cyan-500/15 border border-cyan-500/35 px-1 py-px font-mono text-[9px] text-cyan-300">
-                      gateway login
-                    </span>
-                  )}
-                  {selectedBroker.supportsMCX && (
-                    <span className="shrink-0 rounded bg-amber-500/15 border border-amber-500/35 px-1 py-px font-mono text-[9px] text-amber-300">
-                      MCX
-                    </span>
-                  )}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-              </button>
-
-              {brokerDropdownOpen && (
-                <div className="absolute left-0 right-0 top-full mt-1 z-50 rounded-lg border border-[#2b3a4f] bg-[#0e141d] p-2 shadow-2xl">
-                  <div className="relative mb-1.5">
-                    <Search className="absolute left-2.5 top-2 h-3 w-3 text-slate-400" />
-                    <input
-                      autoFocus
-                      value={brokerQuery}
-                      onChange={(e) => {
-                        setBrokerQuery(e.target.value);
-                        setBrokerHighlight(0);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'ArrowDown') {
-                          e.preventDefault();
-                          setBrokerHighlight((i) => Math.min(Math.max(0, filteredBrokers.length - 1), i + 1));
-                        } else if (e.key === 'ArrowUp') {
-                          e.preventDefault();
-                          setBrokerHighlight((i) => Math.max(0, i - 1));
-                        } else if (e.key === 'Enter' && filteredBrokers[brokerHighlight]) {
-                          e.preventDefault();
-                          void handlePickBroker(filteredBrokers[brokerHighlight]);
-                        }
-                      }}
-                      placeholder="Search broker MCP (↑↓ Enter)..."
-                      className="w-full rounded border border-[#223042] bg-[#090d12] py-1.5 pl-7 pr-2 text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-500/60"
-                    />
-                  </div>
-                  <div className="max-h-56 overflow-y-auto space-y-0.5">
-                    {filteredBrokers.length === 0 ? (
-                      <div className="px-2 py-3 text-center text-[10.5px] text-slate-500">
-                        No broker matched — pick &ldquo;Custom Broker MCP&rdquo; to add any URL/command.
-                      </div>
-                    ) : (
-                      filteredBrokers.map((b, idx) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onMouseEnter={() => setBrokerHighlight(idx)}
-                          onClick={() => void handlePickBroker(b)}
-                          className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] transition-colors cursor-pointer ${
-                            idx === brokerHighlight
-                              ? 'bg-emerald-500/25 text-white ring-1 ring-emerald-500/40'
-                              : b.id === selectedBrokerId
-                                ? 'bg-emerald-500/15 text-emerald-200'
-                                : 'text-slate-300 hover:bg-[#18212e]'
-                          }`}
-                        >
-                          <div className="min-w-0 pr-2">
-                            <div className="truncate font-semibold">{b.name}</div>
-                            <div className="truncate text-[9.5px] text-slate-500">
-                              {b.vendor} ·{' '}
-                              {b.status === 'official'
-                                ? 'direct broker OAuth login'
-                                : b.status === 'gateway'
-                                  ? 'hosted multi-broker OAuth'
-                                  : 'custom URL / stdio'}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1 font-mono text-[8.5px]">
-                            {b.status === 'official' && (
-                              <span className="rounded bg-emerald-500/15 px-1 py-px text-emerald-300">
-                                OAUTH
-                              </span>
-                            )}
-                            {b.status === 'gateway' && (
-                              <span className="rounded bg-cyan-500/15 px-1 py-px text-cyan-300">
-                                GATEWAY
-                              </span>
-                            )}
-                            {b.supportsMCX && (
-                              <span className="rounded bg-amber-500/15 px-1 py-px text-amber-300">
-                                MCX
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
+            <div className="text-[10.5px] text-slate-400">
+              Each user signs in with their own Zerodha Kite account. Tokens stay isolated locally in{' '}
+              <code>%APPDATA%\PulseFlow\kite-auth</code>.
             </div>
-
-            {/* Extra config fields hidden for one-click brokers — shown ONLY for Custom MCP or if user toggles Advanced */}
-            {!selectedBroker.builtin && (selectedBroker.id === 'custom' || showAdvancedEndpoint) && (
-              <div className="space-y-2 rounded border border-[#1e2a3a] bg-[#090d12] p-2.5">
-                <div className="flex items-center gap-2 text-[10.5px]">
-                  <button
-                    type="button"
-                    onClick={() => setMcpTransport('remote-http')}
-                    className={`rounded border px-2 py-0.5 font-semibold cursor-pointer ${
-                      mcpTransport === 'remote-http'
-                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
-                        : 'border-[#243244] text-slate-400'
-                    }`}
-                  >
-                    Remote HTTPS URL
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMcpTransport('stdio')}
-                    className={`rounded border px-2 py-0.5 font-semibold cursor-pointer ${
-                      mcpTransport === 'stdio'
-                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
-                        : 'border-[#243244] text-slate-400'
-                    }`}
-                  >
-                    Local stdio command
-                  </button>
-                </div>
-
-                {mcpTransport === 'remote-http' ? (
-                  <div className="space-y-1.5">
-                    <input
-                      value={mcpUrl}
-                      onChange={(e) => setMcpUrl(e.target.value)}
-                      placeholder="https://your-broker-mcp-endpoint/mcp"
-                      className="w-full rounded border border-[#243244] bg-[#0c1118] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder-slate-500 outline-none focus:border-cyan-500"
-                    />
-                    <input
-                      type="password"
-                      value={mcpAuthHeader}
-                      onChange={(e) => setMcpAuthHeader(e.target.value)}
-                      placeholder="Optional Authorization header (e.g. Bearer token)"
-                      className="w-full rounded border border-[#243244] bg-[#0c1118] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder-slate-500 outline-none focus:border-cyan-500"
-                    />
-                  </div>
-                ) : (
-                  <input
-                    value={mcpCommand}
-                    onChange={(e) => setMcpCommand(e.target.value)}
-                    placeholder="npx -y <broker-mcp-package>"
-                    className="w-full rounded border border-[#243244] bg-[#0c1118] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder-slate-500 outline-none focus:border-cyan-500"
-                  />
-                )}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
-              <span>
-                {selectedBroker.note} Sessions stay isolated in{' '}
-                <code>
-                  %APPDATA%\PulseFlow\{selectedBroker.builtin ? 'kite-auth' : `mcp-auth\\${selectedBroker.authGroup || selectedBroker.id}`}
-                </code>
-                .
-              </span>
-              {!selectedBroker.builtin && selectedBroker.id !== 'custom' && (
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedEndpoint((v) => !v)}
-                  className="text-[10px] text-slate-500 hover:text-cyan-300 underline cursor-pointer shrink-0"
-                >
-                  {showAdvancedEndpoint ? 'Hide endpoint' : 'Advanced endpoint'}
-                </button>
-              )}
-            </div>
-            {discoveredTools.length > 0 && (
-              <div className="text-[10px] font-mono text-emerald-300/90">
-                Tools: {discoveredTools.join(', ')}
-              </div>
-            )}
-            {marketDataWarning && (
-              <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-1.5 text-[10.5px] text-amber-200">
-                ⚠ {marketDataWarning} Keep Zerodha Kite or DhanHQ active for live charts &amp; option chains.
-              </div>
-            )}
-            {authUrl && authUrl.startsWith('https://') && (
+            {kiteAuthUrl && kiteAuthUrl.startsWith('https://') && (
               <div className="flex items-center justify-between gap-2 rounded border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-[10.5px]">
                 <span className="text-cyan-200">Browser didn&apos;t open automatically?</span>
                 <a
-                  href={authUrl}
+                  href={kiteAuthUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="shrink-0 rounded bg-cyan-600 px-2 py-0.5 font-bold text-white hover:bg-cyan-500"
                 >
-                  Open Login Page ↗
+                  Open Kite Login ↗
                 </a>
               </div>
             )}

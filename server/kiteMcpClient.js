@@ -5,7 +5,7 @@
  * Writer Lifecycles, and OI-backed Chart Signals from real 5-minute historical OI bars.
  */
 
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -81,6 +81,7 @@ export class KiteMcpClient {
     this.prevDayOiCache = new Map(); // `${sessionDate}:${token}` -> prevDayOI
     this.histCooldownUntil = 0;
     this.lastError = null;
+    this.lastAuthUrl = null;
   }
 
   getSpec(symbol) {
@@ -96,19 +97,31 @@ export class KiteMcpClient {
     this.initPromise = new Promise((resolve, reject) => {
       const proc =
         process.platform === 'win32'
-          ? spawn('cmd.exe', ['/d', '/s', '/c', 'npx -y mcp-remote https://mcp.kite.trade/mcp --silent'], {
+          ? spawn('cmd.exe', ['/d', '/s', '/c', 'npx -y mcp-remote https://mcp.kite.trade/mcp'], {
               stdio: ['pipe', 'pipe', 'pipe'],
               windowsHide: true,
               env: { ...process.env, MCP_REMOTE_CONFIG_DIR: getKiteAuthDir() },
             })
-          : spawn('npx', ['-y', 'mcp-remote', 'https://mcp.kite.trade/mcp', '--silent'], {
+          : spawn('npx', ['-y', 'mcp-remote', 'https://mcp.kite.trade/mcp'], {
               stdio: ['pipe', 'pipe', 'pipe'],
               env: { ...process.env, MCP_REMOTE_CONFIG_DIR: getKiteAuthDir() },
             });
       this.proc = proc;
+      this.lastAuthUrl = null;
+
+      let stderrTail = '';
+      proc.stderr.on('data', (chunk) => {
+        if (this.proc !== proc) return;
+        stderrTail = `${stderrTail}${chunk.toString()}`.slice(-900);
+        if (!this.lastAuthUrl) {
+          const m = stderrTail.match(/https:\/\/[^\s"'<>]+(?:oauth|authorize|connect\/login|auth)[^\s"'<>]*/i);
+          if (m) this.lastAuthUrl = m[0];
+        }
+      });
 
       const rl = readline.createInterface({ input: proc.stdout, terminal: false });
       rl.on('line', (line) => {
+        if (this.proc !== proc) return;
         const trimmed = line.trim();
         if (!trimmed.startsWith('{')) return;
         try {
@@ -130,16 +143,22 @@ export class KiteMcpClient {
       });
 
       proc.on('exit', () => {
+        // Ignore exit events from superseded/stopped processes so they never kill a fresh login
+        if (this.proc !== proc) return;
+        this.proc = null;
         this.ready = false;
         this.initPromise = null;
+        this.lastAuthUrl = null;
+        const reason = cleanMcpError(stderrTail.trim() || 'Kite MCP process exited');
         for (const [, entry] of this.pending) {
           clearTimeout(entry.timer);
-          entry.reject(new Error('Kite MCP process exited'));
+          entry.reject(new Error(reason));
         }
         this.pending.clear();
       });
 
       proc.on('error', (err) => {
+        if (this.proc !== proc) return;
         this.lastError = err.message;
         this.ready = false;
         this.initPromise = null;
@@ -149,17 +168,24 @@ export class KiteMcpClient {
       this.rawRequest('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'pulseflow', version: '1.7.1' },
-      }, 20000)
+        clientInfo: { name: 'pulseflow', version: '1.7.7' },
+      }, 180_000)
         .then(() => {
-          this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+          if (this.proc !== proc || proc.killed) {
+            throw new Error('Kite MCP login was cancelled');
+          }
+          proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
           this.ready = true;
           this.lastError = null;
+          this.lastAuthUrl = null;
           resolve();
         })
         .catch((err) => {
-          this.lastError = err.message;
-          this.initPromise = null;
+          if (this.proc === proc) {
+            this.lastError = err.message;
+            this.initPromise = null;
+            this.stop();
+          }
           reject(err);
         });
     });
@@ -193,11 +219,15 @@ export class KiteMcpClient {
   }
 
   async getStatus() {
+    // If OAuth login is currently in progress, return non-blocking status with authUrl instead of spawning another process
+    if (!this.ready && this.initPromise) {
+      return { ok: true, connected: false, connecting: true, authUrl: this.lastAuthUrl };
+    }
     try {
       const s = await this.callTool('session', { mode: 'status' }, 10000);
-      return { ok: true, connected: Boolean(s?.authenticated), ...s };
+      return { ok: true, connected: Boolean(s?.authenticated), authUrl: this.lastAuthUrl, ...s };
     } catch (err) {
-      return { ok: false, connected: false, error: err instanceof Error ? err.message : String(err) };
+      return { ok: false, connected: false, authUrl: this.lastAuthUrl, error: err instanceof Error ? err.message : String(err) };
     }
   }
 
@@ -729,14 +759,25 @@ export class KiteMcpClient {
     this.proc = null;
     this.ready = false;
     this.initPromise = null;
+    this.lastAuthUrl = null;
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('Kite MCP connection cancelled'));
+    }
+    this.pending.clear();
     try {
       if (oldProc && process.platform === 'win32' && oldProc.pid) {
-        spawn('taskkill', ['/pid', String(oldProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        // Synchronous tree kill guarantees the old callback port is released BEFORE a new mcp-remote spawns
+        execFileSync('taskkill', ['/pid', String(oldProc.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: 4000,
+        });
       } else {
         oldProc?.kill();
       }
     } catch {
-      /* ignore */
+      /* ignore already-exited process */
     }
   }
 }

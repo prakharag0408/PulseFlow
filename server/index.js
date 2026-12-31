@@ -17,7 +17,6 @@ import fs from 'fs';
 import { nseClient } from './nseClient.js';
 import { dhanClient, DHAN_SECURITY_MAP } from './dhanClient.js';
 import { kiteMcpClient } from './kiteMcpClient.js';
-import { universalMcpClient } from './universalMcpClient.js';
 import { isMcxSymbol, fetchMcxChart, fetchMcxOptionChain } from './mcxService.js';
 import { getFnoCatalog, getFnoMovers } from './fnoService.js';
 import { getDeviceInfo, saveDeviceFeedUrl } from './deviceInfo.js';
@@ -35,10 +34,6 @@ import {
   normalizeNseOptionChain,
   normalizeDhanOptionChain,
 } from './optionChainNormalizer.js';
-import {
-  normalizeAnyBrokerCandles,
-  normalizeAnyBrokerOptionChain,
-} from './brokerOptionAdapter.js';
 import { isValidSymbol } from './quant.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -291,230 +286,6 @@ export function createBridgeApp(port = 8787) {
     }
   });
 
-  // -------------------------------------------------------------------------
-  // Scalable Universal Broker MCP Hub (additive; Zerodha Kite routes untouched)
-  // -------------------------------------------------------------------------
-  app.get('/api/mcp/brokers', (_req, res) => {
-    res.json({
-      ok: true,
-      activeBrokerId: universalMcpClient.activeBrokerId,
-      activeBroker: universalMcpClient.getActiveBroker(),
-      status: universalMcpClient.getStatusSync(),
-      brokers: universalMcpClient.listBrokers(),
-    });
-  });
-
-  app.get('/api/mcp/status', async (_req, res) => {
-    if (universalMcpClient.activeBrokerId === 'zerodha-kite') {
-      const ks = await kiteMcpClient.getStatus();
-      return res.json({ ...ks, activeBrokerId: 'zerodha-kite', activeBroker: universalMcpClient.getActiveBroker(), builtin: true });
-    }
-    res.json(universalMcpClient.getStatusSync());
-  });
-
-  app.post('/api/mcp/select', (req, res) => {
-    const { brokerId, transport, url, command, authHeader, resetDefault } = req.body || {};
-    const override = resetDefault
-      ? { resetDefault: true }
-      : url !== undefined || command !== undefined || transport !== undefined || authHeader !== undefined
-        ? { transport, url, command, authHeader }
-        : null;
-    const out = universalMcpClient.selectBroker(String(brokerId || 'zerodha-kite'), override);
-    if (!out.ok) return res.status(400).json(out);
-    res.json(out);
-  });
-
-  app.post('/api/mcp/connect', async (req, res) => {
-    const { brokerId, transport, url, command, authHeader } = req.body || {};
-    const override =
-      url !== undefined || command !== undefined || transport !== undefined || authHeader !== undefined
-        ? { transport, url, command, authHeader }
-        : null;
-    const targetId = String(brokerId || universalMcpClient.activeBrokerId || 'zerodha-kite');
-    if (targetId === 'zerodha-kite') {
-      universalMcpClient.selectBroker('zerodha-kite');
-      try {
-        const ks = await kiteMcpClient.login();
-        return res.json({ ...ks, activeBrokerId: 'zerodha-kite', activeBroker: universalMcpClient.getActiveBroker(), builtin: true });
-      } catch (err) {
-        return res.status(500).json({ ok: false, connected: false, error: err instanceof Error ? err.message : 'Kite login failed' });
-      }
-    }
-    const out = await universalMcpClient.connect(targetId, override);
-    res.status(out.ok ? 200 : 400).json(out);
-  });
-
-  app.post('/api/mcp/disconnect', async (req, res) => {
-    const clearAuth = Boolean(req.body?.clearAuth);
-    const targetId = String(req.body?.brokerId || universalMcpClient.activeBrokerId || 'zerodha-kite');
-    if (targetId === 'zerodha-kite') {
-      return res.json(await kiteMcpClient.logout());
-    }
-    res.json(universalMcpClient.disconnect(clearAuth, targetId));
-  });
-
-  app.get('/api/mcp/chart', async (req, res) => {
-    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
-    if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
-    const tf = String(req.query.tf || '5m');
-    const broker = universalMcpClient.getActiveBroker();
-    try {
-      if (broker.builtin) {
-        if (isMcxSymbol(symbol)) {
-          return res.json(await fetchMcxChart(symbol, tf, (m, p) => kiteMcpClient.callTool('market', { mode: m, ...p })));
-        }
-        return res.json(await kiteMcpClient.getChart(symbol, tf));
-      }
-      if (isMcxSymbol(symbol)) {
-        return res.json(await fetchMcxChart(symbol, tf, (m, p) => universalMcpClient.callMarketAction(m, p)));
-      }
-      const exchange = symbol === 'SENSEX' ? 'BSE' : 'NSE';
-      await universalMcpClient.ensureConnected();
-      const st = universalMcpClient.getStatusSync();
-      let candles = [];
-      let spot = 0;
-      let prevClose = 0;
-
-      if (st.hasHistoryTool) {
-        try {
-          const hRes = await universalMcpClient.callMarketAction('historical', { symbol, exchange, tf });
-          candles = normalizeAnyBrokerCandles(hRes);
-          if (candles.length) {
-            spot = candles[candles.length - 1].close;
-            const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-            const prevDayBars = candles.filter(
-              (c) => new Date(c.time * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) < todayIst
-            );
-            prevClose = prevDayBars.length ? prevDayBars[prevDayBars.length - 1].close : candles[0].open;
-          }
-        } catch {
-          // continue to quote check below
-        }
-      }
-
-      if (st.hasQuoteTool || !spot) {
-        try {
-          const qRes = await universalMcpClient.callMarketAction('quote', { instruments: [`${exchange}:${symbol}`, symbol] });
-          const dataObj = qRes?.data || qRes || {};
-          const q = dataObj[`${exchange}:${symbol}`] || dataObj[symbol] || Object.values(dataObj)[0];
-          const qSpot = Number(q?.last_price || q?.ltp || q?.price || 0);
-          if (qSpot > 0) {
-            spot = qSpot;
-            prevClose = Number(q?.ohlc?.close || q?.prev_close || q?.prevClose || prevClose || qSpot);
-          }
-        } catch {
-          // keep candle spot if available
-        }
-      }
-
-      if (!spot && !candles.length) {
-        throw new Error(`${broker.name} returned no live price or candles for ${symbol}.`);
-      }
-      res.json({
-        ok: true,
-        source: broker.id,
-        symbol,
-        ticker: symbol,
-        tf,
-        spot,
-        prevClose: prevClose || spot,
-        currency: 'INR',
-        exchangeName: exchange,
-        candles,
-        fetchedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        source: broker.id,
-        symbol,
-        error: err instanceof Error ? err.message : `${broker.name} chart failed`,
-      });
-    }
-  });
-
-  app.get('/api/mcp/option-chain', async (req, res) => {
-    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
-    if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
-    const tf = String(req.query.tf || '5m');
-    const lotSize = Number(req.query.lotSize || 0);
-    const broker = universalMcpClient.getActiveBroker();
-    try {
-      if (broker.builtin) {
-        if (isMcxSymbol(symbol)) {
-          const normalized = await fetchMcxOptionChain(
-            symbol,
-            15,
-            tf,
-            (m, p) => kiteMcpClient.callTool('market', { mode: m, ...p }),
-            'kite'
-          );
-          return res.json({ ok: true, source: 'kite-mcp', exchange: 'MCX', symbol, normalized });
-        }
-        const normalized = await kiteMcpClient.getOptionChain(symbol, 15, tf, lotSize);
-        return res.json({ ok: true, source: 'kite-mcp', symbol, normalized });
-      }
-      if (isMcxSymbol(symbol)) {
-        const normalized = await fetchMcxOptionChain(
-          symbol,
-          15,
-          tf,
-          (m, p) => universalMcpClient.callMarketAction(m, p),
-          broker.id
-        );
-        return res.json({ ok: true, source: broker.id, exchange: 'MCX', symbol, normalized });
-      }
-      await universalMcpClient.ensureConnected();
-      const st = universalMcpClient.getStatusSync();
-      if (st.connected && !st.hasOptionChainTool) {
-        return res.status(502).json({
-          ok: false,
-          source: broker.id,
-          symbol,
-          reason: 'NO_OPTION_CHAIN_TOOL',
-          error: `${broker.name} does not expose an option chain tool (${st.tools.length} tool${st.tools.length === 1 ? '' : 's'} discovered). Use NSE Public Chain or switch to Zerodha Kite / DhanHQ for live option chains.`,
-        });
-      }
-      const reqExpiry = req.query.expiry ? String(req.query.expiry) : '';
-      const raw = await universalMcpClient.callMarketAction('option_chain', {
-        symbol,
-        underlying: symbol,
-        exchange: symbol === 'SENSEX' ? 'BFO' : 'NFO',
-        strikeCount: 15,
-        expiry: reqExpiry,
-      });
-      const cachedChart = chartCache.get(`${symbol}:${tf}`)?.payload;
-      const normalized = normalizeAnyBrokerOptionChain(raw, {
-        brokerId: broker.id,
-        symbol,
-        strikeCount: 15,
-        lotSize,
-        expiry: reqExpiry,
-        prevClose: cachedChart?.prevClose,
-        spotCandles: cachedChart?.candles,
-      });
-      if (!normalized || !Array.isArray(normalized.optionChain) || !normalized.optionChain.length) {
-        const toolName = universalMcpClient.getStatusSync().optionChainTool || 'option_chain';
-        const keys = raw && typeof raw === 'object' ? Object.keys(raw).slice(0, 8).join(', ') : typeof raw;
-        return res.status(502).json({
-          ok: false,
-          source: broker.id,
-          symbol,
-          reason: 'UNSUPPORTED_SCHEMA',
-          error: `${broker.name} tool "${toolName}" returned no recognizable option chain strikes (keys: ${keys || 'none'}).`,
-        });
-      }
-      res.json({ ok: true, source: broker.id, symbol, normalized });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        source: broker.id,
-        symbol,
-        error: err instanceof Error ? err.message : `${broker.name} option chain failed`,
-      });
-    }
-  });
-
   app.get('/api/chart', async (req, res) => {
     const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
     if (!isValidSymbol(symbol)) {
@@ -740,7 +511,7 @@ export function startBridgeServer(port = Number(process.env.PORT || 8787), onQui
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => {
       console.log(`[PulseFlow Bridge] listening on http://127.0.0.1:${port}`);
-      resolve({ server, wss, port, dhanClient, kiteMcpClient, universalMcpClient });
+      resolve({ server, wss, port, dhanClient, kiteMcpClient });
     });
   });
 }

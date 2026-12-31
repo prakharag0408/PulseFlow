@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.7',
+    date: '31 Dec 2026',
+    highlights: [
+      'FIXED ZERODHA KITE MCP ("Kite MCP process exited"): fixed async taskkill race where an old stopped mcp-remote exit event wiped out the new Kite login process and spawned duplicate processes. Now kills old process tree synchronously before starting a fresh login, guards exit handlers per process, extends OAuth timeout to 3 min for 2FA, and surfaces a clickable "Open Kite Login ↗" link if the browser does not pop forward',
+      'CLEANED UP DATA FEEDS: removed the unstable external multi-broker MCP dropdown (Groww/Sharekhan/Quantplay/etc.) and restored the clean, rock-solid trio — Zerodha Kite MCP, DhanHQ v2 Data API, and NSE India MCP',
+      'KEPT ALL OTHER UPGRADES: Live INR MCX Commodities (CRUDEOIL, GOLD, SILVER, NATURALGAS, COPPER, ZINC), expanded 14-signal OI engine, full keyboard shortcuts ([?]), Dual-Gauge Trend Meter, Theta Carry (MAX Θ), F&O Movers & Ban detection, and portrait resizability remain 100% intact',
+    ],
+  },
+  {
     version: '1.7.6',
     date: '31 Dec 2026',
     highlights: [
