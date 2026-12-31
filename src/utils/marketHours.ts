@@ -1,6 +1,7 @@
 export interface MarketSessionStatus {
   exchange: 'NSE' | 'BSE' | 'MCX';
   isOpen: boolean;
+  isPreOpen: boolean;
   isHoliday: boolean;
   label: string;
   hoursLabel: string;
@@ -79,18 +80,27 @@ export function getMarketSessionStatus(exchange: 'NSE' | 'BSE' | 'MCX'): MarketS
     return {
       exchange: 'MCX',
       isOpen,
+      isPreOpen: false,
       isHoliday: false,
       label: isOpen ? 'MCX open' : 'MCX closed',
       hoursLabel: '09:00–23:30 IST',
     };
   }
 
+  const isPreOpen = isWeekday && !holiday && ist.minutes >= 9 * 60 && ist.minutes < 9 * 60 + 15;
   const isOpen = isWeekday && !holiday && ist.minutes >= 9 * 60 + 15 && ist.minutes < 15 * 60 + 30;
   return {
     exchange,
     isOpen,
+    isPreOpen,
     isHoliday: holiday,
-    label: holiday ? `${exchange} holiday` : isOpen ? `${exchange} open` : `${exchange} closed`,
+    label: holiday
+      ? `${exchange} holiday`
+      : isOpen
+        ? `${exchange} open`
+        : isPreOpen
+          ? `${exchange} pre-open`
+          : `${exchange} closed`,
     hoursLabel: '09:15–15:30 IST',
   };
 }

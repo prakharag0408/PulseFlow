@@ -479,62 +479,62 @@ export function useMarketFeed(
     })();
   }, [symbolCode, timeframe, sourceMode, fetchLiveAll, pushLog]);
 
-  useEffect(() => {
-    const syncCatalogAndMovers = async () => {
-      try {
-        const cr = await fetch('/api/fno/catalog');
-        if (cr.ok) {
-          const cd = await cr.json();
-          if (Array.isArray(cd?.items)) {
-            const nextMap: Record<string, number> = {};
-            for (const item of cd.items) {
-              if (item?.symbol && item?.lotSize > 0) nextMap[item.symbol.toUpperCase()] = Number(item.lotSize);
-            }
-            liveLotsRef.current = nextMap;
-            setSnapshot((prev) => {
-              const updatedLot = nextMap[prev.symbol.symbol.toUpperCase()];
-              return updatedLot && updatedLot !== prev.symbol.lotSize
-                ? { ...prev, symbol: { ...prev.symbol, lotSize: updatedLot } }
-                : prev;
-            });
+  const syncCatalogAndMovers = useCallback(async () => {
+    try {
+      const cr = await fetch('/api/fno/catalog');
+      if (cr.ok) {
+        const cd = await cr.json();
+        if (Array.isArray(cd?.items)) {
+          const nextMap: Record<string, number> = {};
+          for (const item of cd.items) {
+            if (item?.symbol && item?.lotSize > 0) nextMap[item.symbol.toUpperCase()] = Number(item.lotSize);
           }
+          liveLotsRef.current = nextMap;
+          setSnapshot((prev) => {
+            const updatedLot = nextMap[prev.symbol.symbol.toUpperCase()];
+            return updatedLot && updatedLot !== prev.symbol.lotSize
+              ? { ...prev, symbol: { ...prev.symbol, lotSize: updatedLot } }
+              : prev;
+          });
         }
-      } catch {
-        // keep built-in lots
       }
-      try {
-        const mr = await fetch('/api/fno/movers');
-        if (mr.ok) {
-          const md = await mr.json();
-          if (md?.ok) {
-            moversRef.current = {
-              bullish: Array.isArray(md.bullish) ? md.bullish : [],
-              bearish: Array.isArray(md.bearish) ? md.bearish : [],
-              liquidCount: Number(md.liquidCount || 0),
-              totalFO: Number(md.totalFO || 0),
-            };
-            setSnapshot((prev) =>
-              sourceMode === 'sim'
-                ? prev
-                : {
-                    ...prev,
-                    bullishMovers: moversRef.current.bullish,
-                    bearishMovers: moversRef.current.bearish,
-                    liquidCount: moversRef.current.liquidCount,
-                    totalFO: moversRef.current.totalFO,
-                  }
-            );
-          }
+    } catch {
+      // keep built-in lots
+    }
+    try {
+      const mr = await fetch('/api/fno/movers');
+      if (mr.ok) {
+        const md = await mr.json();
+        if (md?.ok) {
+          moversRef.current = {
+            bullish: Array.isArray(md.bullish) ? md.bullish : [],
+            bearish: Array.isArray(md.bearish) ? md.bearish : [],
+            liquidCount: Number(md.liquidCount || 0),
+            totalFO: Number(md.totalFO || 0),
+          };
+          setSnapshot((prev) =>
+            sourceMode === 'sim'
+              ? prev
+              : {
+                  ...prev,
+                  bullishMovers: moversRef.current.bullish,
+                  bearishMovers: moversRef.current.bearish,
+                  liquidCount: moversRef.current.liquidCount,
+                  totalFO: moversRef.current.totalFO,
+                }
+          );
         }
-      } catch {
-        // keep previous real movers
       }
-    };
+    } catch {
+      // keep previous real movers
+    }
+  }, [sourceMode]);
 
+  useEffect(() => {
     void syncCatalogAndMovers();
     const id = setInterval(() => void syncCatalogAndMovers(), 60_000);
     return () => clearInterval(id);
-  }, [sourceMode]);
+  }, [syncCatalogAndMovers]);
 
   useEffect(() => {
     void (async () => {
@@ -552,41 +552,114 @@ export function useMarketFeed(
 
   useEffect(() => {
     const info = findSymbol(symbolCode);
-    const session = getMarketSessionStatus(info.exchange);
 
-    if (!session.isOpen && sourceMode !== 'sim') {
-      return;
+    // Replay Sim mode runs its own synthetic tick loop
+    if (sourceMode === 'sim') {
+      const softTick = setInterval(() => {
+        setSnapshot((prev) => {
+          const next = tickSnapshot(prev);
+          if (next.regime !== prev.regime && alertsRef.current) {
+            playAlertBeep(next.biasScore > 0 ? 'bull' : next.biasScore < 0 ? 'bear' : 'neutral');
+          }
+          return next;
+        });
+      }, Math.max(2000, refreshSec * 1000));
+      return () => clearInterval(softTick);
     }
 
-    const pollIntervalMs = Math.max(8000, refreshSec * 2500);
-    const livePoll =
-      sourceMode !== 'sim'
-        ? setInterval(() => {
-            if (getMarketSessionStatus(info.exchange).isOpen) {
-              void fetchLiveAll();
-            }
-          }, pollIntervalMs)
-        : null;
+    // LIVE MODE: Always keep the session & polling scheduler alive even if opened BEFORE 09:15 IST!
+    // Automatically wakes up on Pre-Open (09:00), Market Open (09:15), PC wake/focus, and locks EOD at 15:30.
+    const initialSession = getMarketSessionStatus(info.exchange);
+    let wasOpen = initialSession.isOpen;
+    let wasPreOpen = initialSession.isPreOpen;
+    let lastFetchMs = Date.now();
+    const openPollMs = Math.max(8000, refreshSec * 2500);
+    const preOpenPollMs = 15_000;
 
-    // STRICT: Only run simulated ticks when sourceMode === 'sim'
-    const softTick =
-      sourceMode === 'sim'
-        ? setInterval(() => {
-            setSnapshot((prev) => {
-              const next = tickSnapshot(prev);
-              if (next.regime !== prev.regime && alertsRef.current) {
-                playAlertBeep(next.biasScore > 0 ? 'bull' : next.biasScore < 0 ? 'bear' : 'neutral');
-              }
-              return next;
-            });
-          }, Math.max(2000, refreshSec * 1000))
-        : null;
+    const tickScheduler = () => {
+      const cur = getMarketSessionStatus(info.exchange);
+      const now = Date.now();
+
+      // Transition 1: Pre-Open -> Market Open (09:15:00 IST bell!) -> sync immediately without restart!
+      if (cur.isOpen && !wasOpen) {
+        wasOpen = true;
+        wasPreOpen = false;
+        lastFetchMs = now;
+        void fetchLiveAll();
+        void syncCatalogAndMovers();
+        pushLog({
+          type: 'DATA',
+          side: 'BULL',
+          message: `${cur.exchange} market opened — auto-started live feed for ${info.displayName}`,
+        });
+        return;
+      }
+
+      // Transition 2: Closed -> Pre-Open (09:00:00 IST) -> start indicative pre-open sync
+      if (cur.isPreOpen && !wasPreOpen && !cur.isOpen) {
+        wasPreOpen = true;
+        lastFetchMs = now;
+        void fetchLiveAll();
+        pushLog({
+          type: 'DATA',
+          side: 'NEUTRAL',
+          message: `${cur.exchange} pre-open session active — syncing indicative levels`,
+        });
+        return;
+      }
+
+      // Transition 3: Open -> Closed (15:30:00 IST bell) -> capture final EOD close & freeze cleanly
+      if (!cur.isOpen && wasOpen) {
+        wasOpen = false;
+        wasPreOpen = false;
+        lastFetchMs = now;
+        void fetchLiveAll();
+        pushLog({
+          type: 'DATA',
+          side: 'NEUTRAL',
+          message: `${cur.exchange} market closed (15:30 IST) — locked final EOD snapshot`,
+        });
+        return;
+      }
+
+      wasOpen = cur.isOpen;
+      wasPreOpen = cur.isPreOpen;
+
+      // Steady-state polling while Open (every ~8s) or Pre-Open (every 15s)
+      if (cur.isOpen && now - lastFetchMs >= openPollMs) {
+        lastFetchMs = now;
+        void fetchLiveAll();
+      } else if (cur.isPreOpen && now - lastFetchMs >= preOpenPollMs) {
+        lastFetchMs = now;
+        void fetchLiveAll();
+      }
+    };
+
+    const schedulerId = setInterval(tickScheduler, 1500);
+
+    // Also resync immediately when user returns to window / wakes PC from sleep / reconnects Wi-Fi
+    const onWakeOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const cur = getMarketSessionStatus(info.exchange);
+      if (cur.isOpen || cur.isPreOpen || cur.isOpen !== wasOpen) {
+        lastFetchMs = Date.now();
+        wasOpen = cur.isOpen;
+        wasPreOpen = cur.isPreOpen;
+        void fetchLiveAll();
+        void syncCatalogAndMovers();
+      }
+    };
+    window.addEventListener('focus', onWakeOrFocus);
+    window.addEventListener('online', onWakeOrFocus);
+    document.addEventListener('visibilitychange', onWakeOrFocus);
 
     return () => {
-      if (livePoll) clearInterval(livePoll);
-      if (softTick) clearInterval(softTick);
+      clearInterval(schedulerId);
+      window.removeEventListener('focus', onWakeOrFocus);
+      window.removeEventListener('online', onWakeOrFocus);
+      document.removeEventListener('visibilitychange', onWakeOrFocus);
     };
-  }, [fetchLiveAll, refreshSec, symbolCode, sourceMode]);
+  }, [fetchLiveAll, syncCatalogAndMovers, pushLog, refreshSec, symbolCode, sourceMode]);
 
   const addBaseline = useCallback(
     (baseline: Omit<OrderBaseline, 'id' | 'timestamp'>) => {

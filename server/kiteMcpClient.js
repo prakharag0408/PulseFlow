@@ -203,7 +203,15 @@ export class KiteMcpClient {
 
   getCached(key, ttlMs) {
     const item = this.cache.get(key);
-    return item && Date.now() - item.ts < ttlMs ? item.data : null;
+    if (!item || Date.now() - item.ts >= ttlMs) return null;
+    // Invalidate any pre-open cache entry the instant the clock crosses 09:15:00 IST market open!
+    const nowIst = fmtISTDate(new Date());
+    const todayOpenMs = Date.parse(`${nowIst.slice(0, 10)}T09:15:00+05:30`);
+    if (Number.isFinite(todayOpenMs) && Date.now() >= todayOpenMs && item.ts < todayOpenMs) {
+      this.cache.delete(key);
+      return null;
+    }
+    return item.data;
   }
 
   setCached(key, data) {
@@ -336,11 +344,22 @@ export class KiteMcpClient {
       });
     }
 
-    // Determine latest trading session date across all returned bars
+    // Determine latest trading session date across all returned bars.
+    // If today is an active weekday session (>= 09:15 IST), anchor to today's IST date immediately
+    // so between 09:15 and 09:20 (before the first 5m bar closes), yesterday's close becomes prevDayOI!
     let latestSessionDate = '';
     for (const bars of rawByToken.values()) {
       const { sessionDate } = splitHistoricalOiBars(bars);
       if (sessionDate > latestSessionDate) latestSessionDate = sessionDate;
+    }
+    const nowIstStr = fmtISTDate(new Date());
+    const todayDateIst = nowIstStr.slice(0, 10);
+    const nowHmIst = nowIstStr.slice(11, 16);
+    const istDay = new Date(`${todayDateIst}T12:00:00+05:30`).getUTCDay();
+    if (istDay >= 1 && istDay <= 5 && nowHmIst >= '09:15' && nowHmIst <= '15:35' && todayDateIst > latestSessionDate) {
+      // Only promote to todayDateIst if today is not a holiday (i.e. at least one quote traded today or bars exist)
+      const anyQuoteToday = Object.values(quotes || {}).some((q) => String(q?.timestamp || q?.last_trade_time || '').startsWith(todayDateIst));
+      if (anyQuoteToday) latestSessionDate = todayDateIst;
     }
 
     const byStrike = new Map();
@@ -375,6 +394,7 @@ export class KiteMcpClient {
         null;
 
       byStrike.set(strike, {
+        sessionDate: latestSessionDate,
         cePrevOI,
         pePrevOI,
         ceBars: ceSplit.todayBars,
@@ -508,29 +528,41 @@ export class KiteMcpClient {
       rec.ceQuote = ceQ;
       rec.peQuote = peQ;
 
-      // Append/update live 5m bar from quote so velocity & signals stay zero-delay without re-querying historical
-      if (ceLive > 0 && rec.ceBars?.length && rec.ceBars[rec.ceBars.length - 1].date === nowDate) {
-        const last = rec.ceBars[rec.ceBars.length - 1];
-        const px = Number(ceQ.last_price || last.close);
-        if (last.timeSec === nowBucketSec) {
-          last.oi = ceLive;
-          last.close = px;
-          last.high = Math.max(last.high, px);
-          last.low = Math.min(last.low, px);
-        } else if (nowBucketSec > last.timeSec && nowHm <= '15:30') {
-          rec.ceBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: px, low: px, close: px, volume: 0, oi: ceLive });
+      // Append/update live 5m bar from quote so velocity & signals stay zero-delay (including 09:15-09:20 open!)
+      if (ceLive > 0 && rec.sessionDate === nowDate && nowHm >= '09:15' && nowHm <= '15:30') {
+        const px = Number(ceQ.last_price || 0);
+        if (!rec.ceBars?.length) {
+          const openPx = Number(ceQ.ohlc?.open || px);
+          rec.ceBars = [{ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: openPx, high: Math.max(openPx, px), low: Math.min(openPx, px), close: px, volume: Number(ceQ.volume || 0), oi: ceLive }];
+        } else if (rec.ceBars[rec.ceBars.length - 1].date === nowDate) {
+          const last = rec.ceBars[rec.ceBars.length - 1];
+          const curPx = px || last.close;
+          if (last.timeSec === nowBucketSec) {
+            last.oi = ceLive;
+            last.close = curPx;
+            last.high = Math.max(last.high, curPx);
+            last.low = Math.min(last.low, curPx);
+          } else if (nowBucketSec > last.timeSec) {
+            rec.ceBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: curPx, low: curPx, close: curPx, volume: 0, oi: ceLive });
+          }
         }
       }
-      if (peLive > 0 && rec.peBars?.length && rec.peBars[rec.peBars.length - 1].date === nowDate) {
-        const last = rec.peBars[rec.peBars.length - 1];
-        const px = Number(peQ.last_price || last.close);
-        if (last.timeSec === nowBucketSec) {
-          last.oi = peLive;
-          last.close = px;
-          last.high = Math.max(last.high, px);
-          last.low = Math.min(last.low, px);
-        } else if (nowBucketSec > last.timeSec && nowHm <= '15:30') {
-          rec.peBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: px, low: px, close: px, volume: 0, oi: peLive });
+      if (peLive > 0 && rec.sessionDate === nowDate && nowHm >= '09:15' && nowHm <= '15:30') {
+        const px = Number(peQ.last_price || 0);
+        if (!rec.peBars?.length) {
+          const openPx = Number(peQ.ohlc?.open || px);
+          rec.peBars = [{ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: openPx, high: Math.max(openPx, px), low: Math.min(openPx, px), close: px, volume: Number(peQ.volume || 0), oi: peLive }];
+        } else if (rec.peBars[rec.peBars.length - 1].date === nowDate) {
+          const last = rec.peBars[rec.peBars.length - 1];
+          const curPx = px || last.close;
+          if (last.timeSec === nowBucketSec) {
+            last.oi = peLive;
+            last.close = curPx;
+            last.high = Math.max(last.high, curPx);
+            last.low = Math.min(last.low, curPx);
+          } else if (nowBucketSec > last.timeSec) {
+            rec.peBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: curPx, low: curPx, close: curPx, volume: 0, oi: peLive });
+          }
         }
       }
     }

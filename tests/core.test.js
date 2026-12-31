@@ -92,6 +92,11 @@ test('splitHistoricalOiBars separates previous trading day EOD OI from today 5m 
   assert.equal(split.sessionDate, '2026-12-31');
   assert.equal(split.prevDayOI, 420000);
   assert.equal(split.todayBars.length, 2);
+
+  // At 09:16 IST (before first 5m bar closes), passing today's active date treats yesterday's last bar as prevDayOI!
+  const openBellSplit = splitHistoricalOiBars(bars.slice(0, 2), '2026-12-31');
+  assert.equal(openBellSplit.prevDayOI, 420000);
+  assert.equal(openBellSplit.todayBars.length, 0);
 });
 
 test('analyzeMarketFlow detects CALL COVERING + PUT WRITING, CALL WRITERS TRAPPED, and fires FLIP BULL signal with reasons', () => {

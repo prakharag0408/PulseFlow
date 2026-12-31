@@ -16,6 +16,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
       'FIXED OPTION CHAIN CHG OI & ADDED THETA CARRY: computes real Change-in-OI from 5m intraday exchange OI history, solves true Black-Scholes IV% & Greeks from market LTP, and adds THETA CARRY / DAY column with MAX Θ strike highlight',
       'ADVANCED MOMENTUM BANNER & WRITER LIFECYCLE: detects CALL WRITERS TRAPPED & PUT WRITERS TRAPPED short-covering squeezes, tracks writer entry/exit timestamps & exited %, and enforces 100% real data in live feeds (zero simulated fallbacks)',
       'DATA-DRIVEN CHART SIGNALS + HOVER REASON CARD: triggers FLIP BULL, BUY, FLIP BEAR, S-A & FADE from real 15m OI velocity + short covering + price structure — hover any signal on the chart to inspect the exact OI & writer reasons',
+      'FIXED PRE-OPEN → 09:15 MARKET OPEN AUTO-SYNC: launching PulseFlow before 09:15 IST now automatically transitions through pre-open (09:00) and starts live feed syncing at 09:15:00 IST with zero restart needed',
     ],
   },
   {
