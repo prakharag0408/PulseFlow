@@ -429,6 +429,8 @@ test('resolveActiveFutureContract selects highest-OI liquid front-month contract
   assert.equal(res.data.token, 101);
   assert.equal(res.data.spotPrice, 25300);
   assert.equal(res.data.quote.last_price, 25365);
+  assert.equal(res.data.availableContracts.length, 2);
+  assert.ok(res.data.availableContracts.some((c) => c.id.includes('FEBFUT')));
 });
 
 test('analyzeFuturesOrderFlow computes real DOM imbalance, Basis, VWAP, CVD, Trend Meter, and BUY/VWAP+ signals', () => {

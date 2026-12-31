@@ -149,22 +149,25 @@ export async function resolveActiveFutureContract(symbol, callMarket, forceRefre
   const qRes = await callMarket('quote', { instruments: reqInstruments });
   const quotes = qRes?.data || {};
 
+  const available = [];
   let best = null;
   let bestScore = -1;
   for (const cand of candidates) {
     const q = quotes[cand.id];
     if (!q || !(num(q.last_price) > 0)) continue;
+    const item = {
+      ...cand,
+      exchange: futExch,
+      spotId,
+      token: q.instrument_token || null,
+      quote: q,
+      spotPrice: spotId ? num(quotes[spotId]?.last_price, 0) : 0,
+    };
+    available.push(item);
     const score = num(q.oi) * 2 + num(q.volume);
     if (score > bestScore) {
       bestScore = score;
-      best = {
-        ...cand,
-        exchange: futExch,
-        spotId,
-        token: q.instrument_token || null,
-        quote: q,
-        spotPrice: spotId ? num(quotes[spotId]?.last_price, 0) : 0,
-      };
+      best = item;
     }
   }
 
@@ -172,7 +175,18 @@ export async function resolveActiveFutureContract(symbol, callMarket, forceRefre
     throw new Error(`No active ${futExch} Futures contract found for ${sym}.`);
   }
 
-  const entry = { ts: Date.now(), data: best };
+  const availableContracts = available.map((a) => ({
+    id: a.id,
+    code: a.code,
+    label: a.label,
+    shortLabel: a.shortLabel,
+    expiryIso: a.isoApprox,
+    oi: Math.round(num(a.quote?.oi)),
+    volume: Math.round(num(a.quote?.volume)),
+    lastPrice: Number(num(a.quote?.last_price).toFixed(2)),
+  }));
+
+  const entry = { ts: Date.now(), data: { ...best, available, availableContracts } };
   activeFutureCache.set(sym, entry);
   if (activeFutureCache.size > 80) {
     const oldest = activeFutureCache.keys().next().value;
@@ -191,6 +205,7 @@ export function analyzeFuturesOrderFlow({
   contractId = '',
   contractLabel = '',
   expiryIso = '',
+  availableContracts = [],
   lotSize = 1,
   quote = {},
   spotPrice = 0,
@@ -557,6 +572,7 @@ export function analyzeFuturesOrderFlow({
       contractId,
       contractLabel,
       expiryIso,
+      availableContracts: Array.isArray(availableContracts) ? availableContracts : [],
       futLtp,
       spotLtp: resolvedSpot,
       basis,
@@ -587,15 +603,19 @@ export function analyzeFuturesOrderFlow({
 
 /**
  * Fetches live Futures quote + Spot quote + historical OHLCV+OI candles via Kite MCP.
+ * Supports optional `requestedContractId` (e.g. `NFO:NIFTY27FEBFUT`) to switch Futures expiry.
  */
-export async function fetchKiteFutures(symbol, tf = '5m', lotSize = 0, kiteClient) {
+export async function fetchKiteFutures(symbol, tf = '5m', lotSize = 0, kiteClient, requestedContractId = '') {
   const sym = String(symbol || 'NIFTY').toUpperCase().trim();
   const callMarket = (mode, payload) => kiteClient.callTool('market', { mode, ...payload });
   const frontEntry = await resolveActiveFutureContract(sym, callMarket);
   const front = frontEntry.data;
+  const reqId = String(requestedContractId || '').trim().toUpperCase();
+  const chosen = (reqId && front.available?.find((a) => a.id.toUpperCase() === reqId)) || front;
 
   // Refresh live quote + spot if cached > 2s ago; if contract disappeared (rollover), re-resolve once
-  let activeFront = front;
+  let activeFront = chosen;
+  let availableContracts = front.availableContracts || [];
   let futQuote = activeFront.quote;
   let spotPrice = activeFront.spotPrice;
   if (Date.now() - frontEntry.ts >= 2000) {
@@ -610,7 +630,8 @@ export async function fetchKiteFutures(symbol, tf = '5m', lotSize = 0, kiteClien
     } else {
       activeFutureCache.delete(sym);
       const reEntry = await resolveActiveFutureContract(sym, callMarket, true);
-      activeFront = reEntry.data;
+      availableContracts = reEntry.data.availableContracts || [];
+      activeFront = (reqId && reEntry.data.available?.find((a) => a.id.toUpperCase() === reqId)) || reEntry.data;
       futQuote = activeFront.quote;
       spotPrice = activeFront.spotPrice;
     }
@@ -652,6 +673,7 @@ export async function fetchKiteFutures(symbol, tf = '5m', lotSize = 0, kiteClien
     contractId: activeFront.id,
     contractLabel: activeFront.shortLabel,
     expiryIso: activeFront.isoApprox,
+    availableContracts,
     lotSize,
     quote: futQuote,
     spotPrice,

@@ -29,7 +29,13 @@ const loadNum = (key: string, fallback: number, min: number, max: number) => {
 export default function App() {
   const [activeSymbol, setActiveSymbol] = useState('NIFTY');
   const [marketMode, setMarketMode] = useState<MarketMode>('OPTIONS');
+  const [futuresContract, setFuturesContract] = useState('');
   const [timeframe, setTimeframe] = useState<Timeframe>('5m');
+
+  const handleSelectSymbol = useCallback((sym: string) => {
+    setActiveSymbol(sym);
+    setFuturesContract('');
+  }, []);
   const [sourceMode, setSourceMode] = useState<DataSourceMode>('kite');
   const [refreshSec, setRefreshSec] = useState(2);
   const [alertsOn, setAlertsOn] = useState(false);
@@ -165,7 +171,7 @@ export default function App() {
     renewDhanToken,
     refreshLive,
     clearLogs,
-  } = useMarketFeed(activeSymbol, timeframe, sourceMode, refreshSec, alertsOn, marketMode);
+  } = useMarketFeed(activeSymbol, timeframe, sourceMode, refreshSec, alertsOn, marketMode, futuresContract);
 
   const anyModalOpen = showShortcuts || showPatchNotes || showTradingView || showDataSource || showLog;
 
@@ -198,7 +204,7 @@ export default function App() {
       if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
         e.preventDefault();
         const tab = PRIMARY_TABS[Number(e.key) - 1];
-        if (tab) setActiveSymbol(tab);
+        if (tab) handleSelectSymbol(tab);
         return;
       }
       if (e.altKey) return;
@@ -297,9 +303,11 @@ export default function App() {
       <HeaderBar
         snapshot={snapshot}
         activeSymbol={activeSymbol}
-        onSelectSymbol={setActiveSymbol}
+        onSelectSymbol={handleSelectSymbol}
         marketMode={marketMode}
         onChangeMarketMode={setMarketMode}
+        futuresContract={futuresContract}
+        onSelectFuturesContract={setFuturesContract}
         sourceMode={sourceMode}
         backendOnline={backendOnline}
         alertsOn={alertsOn}
@@ -317,9 +325,9 @@ export default function App() {
       <main className="mx-auto w-full max-w-[1800px] flex-1 px-2.5 py-2.5 sm:px-4 sm:py-3 space-y-2.5">
         {!bannerCollapsed ? (
           marketMode === 'FUTURES' ? (
-            <FuturesBanner snapshot={snapshot} onSelectSymbol={setActiveSymbol} />
+            <FuturesBanner snapshot={snapshot} onSelectSymbol={handleSelectSymbol} />
           ) : (
-            <MomentumBanner snapshot={snapshot} onSelectSymbol={setActiveSymbol} />
+            <MomentumBanner snapshot={snapshot} onSelectSymbol={handleSelectSymbol} />
           )
         ) : (
           <div className="terminal-panel flex items-center justify-between px-3 py-1.5 text-[11px]">

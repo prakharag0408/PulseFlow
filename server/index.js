@@ -302,8 +302,10 @@ export function createBridgeApp(port = 8787) {
     }
     const tf = String(req.query.tf || '5m');
     const lotSize = Number(req.query.lotSize || 0);
+    const rawContract = String(req.query.contract || '').toUpperCase().trim();
+    const contract = rawContract && /^(NFO|BFO|MCX):[A-Z0-9&-]{1,25}FUT$/.test(rawContract) ? rawContract : '';
     try {
-      const normalized = await fetchKiteFutures(symbol, tf, lotSize, kiteMcpClient);
+      const normalized = await fetchKiteFutures(symbol, tf, lotSize, kiteMcpClient, contract);
       res.json({ ok: true, source: 'kite-mcp', mode: 'FUTURES', symbol, normalized });
     } catch (err) {
       res.status(502).json({

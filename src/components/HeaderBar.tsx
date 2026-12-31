@@ -21,6 +21,8 @@ interface HeaderBarProps {
   onSelectSymbol: (sym: string) => void;
   marketMode: MarketMode;
   onChangeMarketMode: (mode: MarketMode) => void;
+  futuresContract: string;
+  onSelectFuturesContract: (contractId: string) => void;
   sourceMode: DataSourceMode;
   backendOnline: boolean;
   alertsOn: boolean;
@@ -41,6 +43,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onSelectSymbol,
   marketMode,
   onChangeMarketMode,
+  futuresContract,
+  onSelectFuturesContract,
   sourceMode,
   backendOnline,
   alertsOn,
@@ -57,6 +61,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [clock, setClock] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [mcxOpen, setMcxOpen] = useState(false);
+  const [futExpOpen, setFutExpOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [stockHi, setStockHi] = useState(0);
   const [mcxHi, setMcxHi] = useState(0);
@@ -74,6 +79,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [banDate, setBanDate] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
   const mcxRef = useRef<HTMLDivElement>(null);
+  const futExpRef = useRef<HTMLDivElement>(null);
   const pollerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -190,6 +196,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       if (mcxRef.current && !mcxRef.current.contains(e.target as Node)) {
         setMcxOpen(false);
       }
+      if (futExpRef.current && !futExpRef.current.contains(e.target as Node)) {
+        setFutExpOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClick);
     return () => document.removeEventListener('mousedown', handleClick);
@@ -240,35 +249,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <div className="leading-tight">
               <div className="text-sm font-bold tracking-tight text-white">PulseFlow</div>
             </div>
-          </div>
-
-          {/* Options / Futures Mode Switcher Tab (keeps selected stock/index identical) */}
-          <div
-            role="tablist"
-            aria-label="Market segment"
-            className="flex items-center rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5"
-          >
-            {(['OPTIONS', 'FUTURES'] as const).map((mode) => {
-              const active = marketMode === mode;
-              return (
-                <button
-                  key={mode}
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onChangeMarketMode(mode)}
-                  title={mode === 'FUTURES' ? 'Switch to Futures & Order Flow (F)' : 'Switch to Options & OI Chain (F)'}
-                  className={`rounded px-2.5 py-1 text-[10.5px] font-bold tracking-wider transition-colors cursor-pointer ${
-                    active
-                      ? mode === 'FUTURES'
-                        ? 'bg-cyan-500 text-[#061217] shadow-sm'
-                        : 'bg-emerald-500 text-[#06120e] shadow-sm'
-                      : 'text-slate-400 hover:bg-[#18212e] hover:text-slate-200'
-                  }`}
-                >
-                  {mode}
-                </button>
-              );
-            })}
           </div>
 
           {/* Primary index switcher pills */}
@@ -436,13 +416,98 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </div>
           </nav>
 
+          {/* Options / Futures Mode Switcher Tab (to the right of NIFTY / SENSEX / STOCKS / MCX) */}
+          <div
+            role="tablist"
+            aria-label="Market segment"
+            className="flex items-center rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5"
+          >
+            {(['OPTIONS', 'FUTURES'] as const).map((mode) => {
+              const active = marketMode === mode;
+              return (
+                <button
+                  key={mode}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onChangeMarketMode(mode)}
+                  title={mode === 'FUTURES' ? 'Switch to Futures & Order Flow (F)' : 'Switch to Options & OI Chain (F)'}
+                  className={`rounded px-2.5 py-1 text-[10.5px] font-bold tracking-wider transition-colors cursor-pointer ${
+                    active
+                      ? mode === 'FUTURES'
+                        ? 'bg-cyan-500 text-[#061217] shadow-sm'
+                        : 'bg-emerald-500 text-[#06120e] shadow-sm'
+                      : 'text-slate-400 hover:bg-[#18212e] hover:text-slate-200'
+                  }`}
+                >
+                  {mode}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Futures Expiry Selector (only in Futures mode) */}
+          {marketMode === 'FUTURES' && (
+            <div className="relative" ref={futExpRef}>
+              <button
+                type="button"
+                onClick={() => setFutExpOpen((v) => !v)}
+                title="Select Futures contract expiry"
+                className="inline-flex items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/15 px-2 py-1 font-mono text-[10.5px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+              >
+                <span>{snapshot.futuresFlow?.contractLabel || 'FUT EXPIRY'}</span>
+                <ChevronDown className="h-3 w-3 text-cyan-300" />
+              </button>
+
+              {futExpOpen && (
+                <div className="absolute left-0 top-full mt-1.5 w-60 rounded-lg border border-cyan-500/40 bg-[#10161f] p-1.5 shadow-2xl z-50">
+                  <div className="px-2 py-1 text-[9.5px] font-bold tracking-wider text-cyan-300 uppercase">
+                    Futures Expiry Contracts
+                  </div>
+                  {(snapshot.futuresFlow?.availableContracts || []).length === 0 ? (
+                    <div className="px-2 py-2 text-[10.5px] font-mono text-slate-500">
+                      Loading active contracts...
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {(snapshot.futuresFlow?.availableContracts || []).map((c) => {
+                        const isSelected =
+                          (futuresContract && futuresContract.toUpperCase() === c.id.toUpperCase()) ||
+                          (!futuresContract && snapshot.futuresFlow?.contractId === c.id);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectFuturesContract(c.id);
+                              setFutExpOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left font-mono text-[10.5px] transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                                : 'text-slate-300 hover:bg-[#18212e]'
+                            }`}
+                          >
+                            <div>
+                              <div className="font-bold">{c.label}</div>
+                              <div className="text-[9px] text-slate-400">
+                                OI {c.oi >= 100000 ? `${(c.oi / 100000).toFixed(1)}L` : c.oi >= 1000 ? `${(c.oi / 1000).toFixed(1)}k` : c.oi}
+                              </div>
+                            </div>
+                            <span className="font-semibold text-white tabular-nums">
+                              {c.lastPrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Live Spot / Futures Price */}
           <div className="flex items-baseline gap-2 pl-1">
-            {marketMode === 'FUTURES' && (
-              <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-cyan-200">
-                {snapshot.futuresFlow?.contractLabel || 'FUT'}
-              </span>
-            )}
             <span className="font-mono text-lg sm:text-xl font-bold tracking-tight text-white tabular-nums">
               {snapshot.spot > 0
                 ? snapshot.spot.toLocaleString('en-IN', {

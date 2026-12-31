@@ -235,10 +235,22 @@ export interface FuturesFlowBar {
   volMultiple: number;
 }
 
+export interface FuturesContractOption {
+  id: string;
+  code: string;
+  label: string;
+  shortLabel: string;
+  expiryIso: string;
+  oi: number;
+  volume: number;
+  lastPrice: number;
+}
+
 export interface FuturesOrderFlowData {
   contractId: string;
   contractLabel: string;
   expiryIso: string;
+  availableContracts?: FuturesContractOption[];
   futLtp: number;
   spotLtp: number;
   basis: number;

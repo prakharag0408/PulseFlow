@@ -317,7 +317,8 @@ export function useMarketFeed(
   sourceMode: DataSourceMode,
   refreshSec: number,
   alertsOn: boolean,
-  marketMode: MarketMode = 'OPTIONS'
+  marketMode: MarketMode = 'OPTIONS',
+  futuresContract = ''
 ) {
   const symbolInfo = findSymbol(symbolCode);
   const [snapshot, setSnapshot] = useState<MarketSnapshot>(() =>
@@ -398,7 +399,8 @@ export function useMarketFeed(
 
       if (sourceMode === 'kite') {
         try {
-          const res = await fetch(`/api/kite/futures?${qs}`, { signal: controller.signal });
+          const futQs = futuresContract ? `${qs}&contract=${encodeURIComponent(futuresContract)}` : qs;
+          const res = await fetch(`/api/kite/futures?${futQs}`, { signal: controller.signal });
           const json = await res.json().catch(() => null);
           if (res.ok && json?.ok && json?.normalized) {
             futPayload = json.normalized;
@@ -707,12 +709,12 @@ export function useMarketFeed(
     });
     setBackendOnline(true);
     return true;
-  }, [symbolCode, timeframe, sourceMode, refreshSec, marketMode]);
+  }, [symbolCode, timeframe, sourceMode, refreshSec, marketMode, futuresContract]);
 
   const prevFeedKeyRef = useRef('');
   useEffect(() => {
     const info = findSymbol(symbolCode);
-    const feedKey = `${sourceMode}:${marketMode}`;
+    const feedKey = `${sourceMode}:${marketMode}:${futuresContract}`;
     const feedChanged = prevFeedKeyRef.current !== '' && prevFeedKeyRef.current !== feedKey;
     prevFeedKeyRef.current = feedKey;
     if (sourceMode !== 'sim') {
@@ -743,7 +745,7 @@ export function useMarketFeed(
           : `Live ${marketMode.toLowerCase()} feed unavailable for ${info.displayName} (${sourceMode.toUpperCase()})`,
       });
     })();
-  }, [symbolCode, timeframe, sourceMode, marketMode, fetchLiveAll, pushLog]);
+  }, [symbolCode, timeframe, sourceMode, marketMode, futuresContract, fetchLiveAll, pushLog]);
 
   const syncCatalogAndMovers = useCallback(async () => {
     try {
