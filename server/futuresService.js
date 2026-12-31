@@ -13,6 +13,64 @@ import { isMcxSymbol, MCX_SPECS } from './mcxService.js';
 
 const MONTHS_UPPER = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
+// 2026-2027 NSE/BSE trading holidays (matches src/utils/marketHours.ts)
+const NSE_BSE_HOLIDAYS = new Set([
+  '2026-01-26', '2026-03-03', '2026-03-26', '2026-03-31', '2026-04-03',
+  '2026-04-14', '2026-05-01', '2026-05-28', '2026-06-26', '2026-09-14',
+  '2026-10-02', '2026-10-20', '2026-11-10', '2026-11-24', '2026-12-25',
+  '2027-01-26', '2027-03-22', '2027-03-26', '2027-04-14', '2027-04-15',
+  '2027-05-01', '2027-08-15', '2027-10-02', '2027-10-29', '2027-12-25',
+]);
+
+function toIsoYmd(year, month1, day) {
+  return `${year}-${String(month1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function getMonthlyExpiryIso(year, monthIdx0, exchange) {
+  // NSE NFO: last Tuesday (2); BSE BFO: last Thursday (4); MCX: last trading day of month
+  const lastDay = new Date(Date.UTC(year, monthIdx0 + 1, 0));
+  if (exchange === 'NFO' || exchange === 'BFO') {
+    const targetDow = exchange === 'BFO' ? 4 : 2;
+    const diff = (lastDay.getUTCDay() - targetDow + 7) % 7;
+    lastDay.setUTCDate(lastDay.getUTCDate() - diff);
+  }
+  while (
+    lastDay.getUTCDay() === 0 ||
+    lastDay.getUTCDay() === 6 ||
+    (exchange !== 'MCX' && NSE_BSE_HOLIDAYS.has(toIsoYmd(lastDay.getUTCFullYear(), lastDay.getUTCMonth() + 1, lastDay.getUTCDate())))
+  ) {
+    lastDay.setUTCDate(lastDay.getUTCDate() - 1);
+  }
+  return toIsoYmd(lastDay.getUTCFullYear(), lastDay.getUTCMonth() + 1, lastDay.getUTCDate());
+}
+
+/**
+ * Returns true once a monthly futures contract's expiry day has passed OR market has closed
+ * on expiry day (15:30 IST for NSE/BSE, 23:30 IST for MCX) — matches Options rollover behavior.
+ */
+export function isFuturesContractExpired(year, monthIdx0, exchange, now = new Date()) {
+  const expiryIso = getMonthlyExpiryIso(year, monthIdx0, exchange);
+  const istParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const p = Object.fromEntries(istParts.map((x) => [x.type, x.value]));
+  const todayIso = `${p.year}-${p.month}-${p.day}`;
+  const hh = Number(p.hour === '24' ? '0' : p.hour);
+  const mm = Number(p.minute || '0');
+  const istMinutes = hh * 60 + mm;
+  const closeMinutes = exchange === 'MCX' ? 23 * 60 + 30 : 15 * 60 + 30;
+
+  if (todayIso > expiryIso) return true;
+  if (todayIso === expiryIso && istMinutes >= closeMinutes) return true;
+  return false;
+}
+
 const DEFAULT_LOTS = {
   NIFTY: 65,
   SENSEX: 20,
@@ -39,7 +97,7 @@ function num(v, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function getCandidateMonthCodes(now = new Date(), count = 3) {
+function getCandidateMonthCodes(now = new Date(), count = 3, exchange = 'NFO') {
   const ist = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
     year: 'numeric',
@@ -49,15 +107,17 @@ function getCandidateMonthCodes(now = new Date(), count = 3) {
   const monthIdx0 = Number(ist.find((p) => p.type === 'month')?.value || now.getMonth() + 1) - 1;
   const out = [];
   for (let i = 0; i < count; i++) {
-    const d = new Date(year, monthIdx0 + i, 1);
-    const yy = String(d.getFullYear()).slice(-2);
-    const mon = MONTHS_UPPER[d.getMonth()];
-    const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    const d = new Date(Date.UTC(year, monthIdx0 + i, 1));
+    const y = d.getUTCFullYear();
+    const m0 = d.getUTCMonth();
+    if (isFuturesContractExpired(y, m0, exchange, now)) continue;
+    const yy = String(y).slice(-2);
+    const mon = MONTHS_UPPER[m0];
     out.push({
       code: `${yy}${mon}`,
-      label: `${mon} ${d.getFullYear()}`,
+      label: `${mon} ${y}`,
       shortLabel: `${mon} FUT`,
-      isoApprox: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+      isoApprox: getMonthlyExpiryIso(y, m0, exchange),
     });
   }
   return out;
@@ -125,29 +185,31 @@ const activeFutureCache = new Map();
 /**
  * Resolves the active front-month liquid Futures contract and spot quote in one batch call.
  */
-export async function resolveActiveFutureContract(symbol, callMarket, forceRefresh = false) {
+export async function resolveActiveFutureContract(symbol, callMarket, forceRefresh = false, now = new Date()) {
   const sym = String(symbol || 'NIFTY').toUpperCase().trim();
-  const nowIst = fmtISTDate(new Date());
+  const isMcx = isMcxSymbol(sym);
+  const futExch = isMcx ? 'MCX' : sym === 'SENSEX' ? 'BFO' : 'NFO';
+  const spotId = isMcx ? null : SPOT_IDS[sym] || `NSE:${sym}`;
+
+  const nowMs = now.getTime();
+  const nowIst = fmtISTDate(now);
   const todayIst = nowIst.slice(0, 10);
   const cached = !forceRefresh ? activeFutureCache.get(sym) : null;
-  if (cached && Date.now() - cached.ts < 5 * 60_000) {
-    // Auto-invalidate across IST date change (monthly expiry rollover) or 09:15:00 IST market open
+  if (cached && nowMs - cached.ts < 5 * 60_000) {
+    // Auto-invalidate across IST date change, 09:15 IST open, or 15:30/23:30 IST expiry close!
     const todayOpenMs = Date.parse(`${todayIst}T09:15:00+05:30`);
+    const todayCloseMs = Date.parse(`${todayIst}T${isMcx ? '23:30:00' : '15:30:00'}+05:30`);
     const sameIstDay = cached.istDate === todayIst;
-    const crossedOpen = Number.isFinite(todayOpenMs) && Date.now() >= todayOpenMs && cached.ts < todayOpenMs;
-    if (sameIstDay && !crossedOpen) {
+    const crossedOpen = Number.isFinite(todayOpenMs) && nowMs >= todayOpenMs && cached.ts < todayOpenMs;
+    const crossedClose = Number.isFinite(todayCloseMs) && nowMs >= todayCloseMs && cached.ts < todayCloseMs;
+    if (sameIstDay && !crossedOpen && !crossedClose) {
       return cached;
     }
     activeFutureCache.delete(sym);
   }
 
-  const isMcx = isMcxSymbol(sym);
-  const futExch = isMcx ? 'MCX' : sym === 'SENSEX' ? 'BFO' : 'NFO';
-  const spotId = isMcx ? null : SPOT_IDS[sym] || `NSE:${sym}`;
-
-  // Query 5 months for NSE/BSE (so even on the last day of an expired month, all 3 active contracts JAN/FEB/MAR are found)
-  // and 8 months for MCX commodities (captures all listed active monthly contracts automatically)
-  const months = getCandidateMonthCodes(new Date(), isMcx ? 8 : 5);
+  // Query 5 months for NSE/BSE and 8 months for MCX; expired months are filtered out automatically after close
+  const months = getCandidateMonthCodes(now, isMcx ? 8 : 5, futExch);
   const candidates = months.map((m) => ({ ...m, id: `${futExch}:${sym}${m.code}FUT` }));
   const reqInstruments = [...candidates.map((c) => c.id), ...(spotId ? [spotId] : [])];
 
@@ -193,7 +255,7 @@ export async function resolveActiveFutureContract(symbol, callMarket, forceRefre
     lastPrice: Number(num(a.quote?.last_price).toFixed(2)),
   }));
 
-  const entry = { ts: Date.now(), istDate: todayIst, data: { ...best, available, availableContracts } };
+  const entry = { ts: nowMs, istDate: todayIst, data: { ...best, available, availableContracts } };
   activeFutureCache.set(sym, entry);
   if (activeFutureCache.size > 80) {
     const oldest = activeFutureCache.keys().next().value;

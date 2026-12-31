@@ -19,7 +19,7 @@ import { sanitizeField, isAllowedUpdateUrl } from '../server/updateService.js';
 import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.js';
 import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { KiteMcpClient } from '../server/kiteMcpClient.js';
-import { resolveActiveFutureContract, analyzeFuturesOrderFlow } from '../server/futuresService.js';
+import { resolveActiveFutureContract, analyzeFuturesOrderFlow, isFuturesContractExpired } from '../server/futuresService.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -527,4 +527,36 @@ test('analyzeFuturesOrderFlow & isAllowedUpdateUrl handle edge cases cleanly', (
   assert.equal(isAllowedUpdateUrl('https://github.com/prakharag0408/PulseFlow/releases/latest/download/version.json'), true);
   assert.equal(isAllowedUpdateUrl('https://evil.example.com/version.json'), false);
   assert.equal(isAllowedUpdateUrl('http://github.com/prakharag0408/PulseFlow/releases/latest/download/version.json'), false);
+});
+
+test('isFuturesContractExpired rolls over at 15:30 IST on expiry day and shifts holidays', () => {
+  // BSE SENSEX Dec 2026 expires Thu 31 Dec 2026 at 15:30 IST
+  assert.equal(isFuturesContractExpired(2026, 11, 'BFO', new Date('2026-12-31T15:29:00+05:30')), false);
+  assert.equal(isFuturesContractExpired(2026, 11, 'BFO', new Date('2026-12-31T15:30:00+05:30')), true);
+  assert.equal(isFuturesContractExpired(2027, 0, 'BFO', new Date('2026-12-31T23:45:00+05:30')), false);
+
+  // NSE Jan 2027 last Tuesday is 26 Jan (Republic Day holiday) -> shifts to Mon 25 Jan 2027
+  assert.equal(isFuturesContractExpired(2027, 0, 'NFO', new Date('2027-01-25T15:29:00+05:30')), false);
+  assert.equal(isFuturesContractExpired(2027, 0, 'NFO', new Date('2027-01-25T15:30:00+05:30')), true);
+});
+
+test('resolveActiveFutureContract invalidates cache at 15:30 IST close and drops expired DEC FUT', async () => {
+  const mockCall = async (_mode, payload) => {
+    const data = {};
+    for (const id of payload.instruments) {
+      if (id === 'BSE:SENSEX') data[id] = { last_price: 82200 };
+      else if (id === 'BFO:SENSEX26DECFUT') data[id] = { instrument_token: 1, last_price: 82210, oi: 50000, volume: 10000 };
+      else if (id === 'BFO:SENSEX27JANFUT') data[id] = { instrument_token: 2, last_price: 82660, oi: 40000, volume: 8000 };
+      else if (id === 'BFO:SENSEX27FEBFUT') data[id] = { instrument_token: 3, last_price: 83020, oi: 5000, volume: 1000 };
+    }
+    return { data };
+  };
+  const beforeClose = await resolveActiveFutureContract('SENSEX', mockCall, true, new Date('2026-12-31T15:25:00+05:30'));
+  assert.equal(beforeClose.data.id, 'BFO:SENSEX26DECFUT');
+  assert.ok(beforeClose.data.availableContracts.some((c) => c.id === 'BFO:SENSEX26DECFUT'));
+
+  // 6 minutes later (15:31 IST, past 15:30 close) WITHOUT forceRefresh -> cache MUST invalidate & drop DEC FUT!
+  const afterClose = await resolveActiveFutureContract('SENSEX', mockCall, false, new Date('2026-12-31T15:31:00+05:30'));
+  assert.equal(afterClose.data.id, 'BFO:SENSEX27JANFUT');
+  assert.equal(afterClose.data.availableContracts.some((c) => c.id === 'BFO:SENSEX26DECFUT'), false);
 });

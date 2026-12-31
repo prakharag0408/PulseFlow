@@ -146,6 +146,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   useEffect(() => {
     if (stockOpenTrigger > 0) {
       setMcxOpen(false);
+      setFutExpOpen(false);
       setPickerOpen(true);
       setStockHi(0);
     }
@@ -154,19 +155,25 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   useEffect(() => {
     if (mcxOpenTrigger > 0) {
       setPickerOpen(false);
+      setFutExpOpen(false);
       setMcxOpen(true);
       setMcxHi(0);
     }
   }, [mcxOpenTrigger]);
 
   useEffect(() => {
-    if (!pickerOpen && !mcxOpen) return;
+    if (marketMode !== 'FUTURES') setFutExpOpen(false);
+  }, [marketMode]);
+
+  useEffect(() => {
+    if (!pickerOpen && !mcxOpen && !futExpOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
         setPickerOpen(false);
         setMcxOpen(false);
+        setFutExpOpen(false);
       } else if (mcxOpen) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
@@ -186,7 +193,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [pickerOpen, mcxOpen, mcxHi, onSelectSymbol]);
+  }, [pickerOpen, mcxOpen, futExpOpen, mcxHi, onSelectSymbol]);
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -469,43 +476,50 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-0.5">
-                      {(snapshot.futuresFlow?.availableContracts || []).map((c) => {
-                        const isSelected =
-                          (futuresContract && futuresContract.toUpperCase() === c.id.toUpperCase()) ||
-                          (!futuresContract && snapshot.futuresFlow?.contractId === c.id);
-                        return (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => {
-                              onSelectFuturesContract(c.id);
-                              setFutExpOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left font-mono text-[10.5px] transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
-                                : 'text-slate-300 hover:bg-[#18212e]'
-                            }`}
-                          >
-                            <div>
-                              <div className="flex items-center gap-1.5 font-bold">
-                                <span>{c.label}</span>
-                                {c.tier && (
-                                  <span className="rounded bg-[#1a2534] px-1 py-px text-[8px] text-cyan-300">
-                                    {c.tier}
-                                  </span>
-                                )}
+                      {(() => {
+                        const avail = snapshot.futuresFlow?.availableContracts || [];
+                        const hasSelected =
+                          Boolean(futuresContract) &&
+                          avail.some((a) => a.id.toUpperCase() === futuresContract.toUpperCase());
+                        const activeId = (
+                          hasSelected ? futuresContract : snapshot.futuresFlow?.contractId || ''
+                        ).toUpperCase();
+                        return avail.map((c) => {
+                          const isSelected = activeId === c.id.toUpperCase();
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectFuturesContract(c.id);
+                                setFutExpOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left font-mono text-[10.5px] transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                                  : 'text-slate-300 hover:bg-[#18212e]'
+                              }`}
+                            >
+                              <div>
+                                <div className="flex items-center gap-1.5 font-bold">
+                                  <span>{c.label}</span>
+                                  {c.tier && (
+                                    <span className="rounded bg-[#1a2534] px-1 py-px text-[8px] text-cyan-300">
+                                      {c.tier}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[9px] text-slate-400">
+                                  OI {c.oi >= 100000 ? `${(c.oi / 100000).toFixed(1)}L` : c.oi >= 1000 ? `${(c.oi / 1000).toFixed(1)}k` : c.oi}
+                                </div>
                               </div>
-                              <div className="text-[9px] text-slate-400">
-                                OI {c.oi >= 100000 ? `${(c.oi / 100000).toFixed(1)}L` : c.oi >= 1000 ? `${(c.oi / 1000).toFixed(1)}k` : c.oi}
-                              </div>
-                            </div>
-                            <span className="font-semibold text-white tabular-nums">
-                              {c.lastPrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </span>
-                          </button>
-                        );
-                      })}
+                              <span className="font-semibold text-white tabular-nums">
+                                {c.lastPrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                            </button>
+                          );
+                        });
+                      })()}
                     </div>
                   )}
                 </div>
