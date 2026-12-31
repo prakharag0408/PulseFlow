@@ -1,12 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { ArrowLeftRight, Table2, Maximize2, ChevronUp, ChevronDown } from 'lucide-react';
-import { DataSourceMode, Timeframe } from './types/market';
+import { DataSourceMode, MarketMode, Timeframe } from './types/market';
 import { useMarketFeed } from './hooks/useMarketFeed';
 import { HeaderBar } from './components/HeaderBar';
 import { MomentumBanner } from './components/MomentumBanner';
+import { FuturesBanner } from './components/FuturesBanner';
 import { InteractiveChart } from './components/InteractiveChart';
 import { TrendMeterPanel } from './components/TrendMeterPanel';
 import { WritersPanel } from './components/WritersPanel';
+import { FuturesOrderFlowPanel } from './components/FuturesOrderFlowPanel';
 import { OptionChainTable } from './components/OptionChainTable';
 import { TradingViewModal } from './components/TradingViewModal';
 import { DataSourceModal } from './components/DataSourceModal';
@@ -26,6 +28,7 @@ const loadNum = (key: string, fallback: number, min: number, max: number) => {
 
 export default function App() {
   const [activeSymbol, setActiveSymbol] = useState('NIFTY');
+  const [marketMode, setMarketMode] = useState<MarketMode>('OPTIONS');
   const [timeframe, setTimeframe] = useState<Timeframe>('5m');
   const [sourceMode, setSourceMode] = useState<DataSourceMode>('kite');
   const [refreshSec, setRefreshSec] = useState(2);
@@ -42,7 +45,7 @@ export default function App() {
   const [mcxOpenTrigger, setMcxOpenTrigger] = useState(0);
   const [showGreeks, setShowGreeks] = useState(true);
   const [writerTab, setWriterTab] = useState<'CALL' | 'PUT' | 'BOTH'>('BOTH');
-  const [appVersion, setAppVersion] = useState('1.7.7');
+  const [appVersion, setAppVersion] = useState('2.0.0');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update
@@ -162,7 +165,7 @@ export default function App() {
     renewDhanToken,
     refreshLive,
     clearLogs,
-  } = useMarketFeed(activeSymbol, timeframe, sourceMode, refreshSec, alertsOn);
+  } = useMarketFeed(activeSymbol, timeframe, sourceMode, refreshSec, alertsOn, marketMode);
 
   const anyModalOpen = showShortcuts || showPatchNotes || showTradingView || showDataSource || showLog;
 
@@ -208,6 +211,7 @@ export default function App() {
         e.preventDefault();
         setShowShortcuts((v) => !v);
       } else if (k === 'm') setMcxOpenTrigger((n) => n + 1);
+      else if (k === 'f') setMarketMode((cur) => (cur === 'OPTIONS' ? 'FUTURES' : 'OPTIONS'));
       else if (k === 's') setWritersOnLeft((v) => !v);
       else if (k === 'o') setShowChain((v) => !v);
       else if (k === 'b') setBannerCollapsed((v) => !v);
@@ -257,19 +261,34 @@ export default function App() {
   const writersNode = (
     <div className="flex flex-col gap-2.5 h-full min-h-0">
       <TrendMeterPanel snapshot={snapshot} />
-      <WritersPanel
-        snapshot={snapshot}
-        tab={writerTab}
-        onChangeTab={setWriterTab}
-        dragHandleProps={{
-          draggable: true,
-          onDragStart: () => setDockDragging('writers'),
-          onDragEnd: () => {
-            setDockDragging(null);
-            setHoverZone(null);
-          },
-        }}
-      />
+      {marketMode === 'FUTURES' ? (
+        <FuturesOrderFlowPanel
+          snapshot={snapshot}
+          onAddBaseline={addBaseline}
+          dragHandleProps={{
+            draggable: true,
+            onDragStart: () => setDockDragging('writers'),
+            onDragEnd: () => {
+              setDockDragging(null);
+              setHoverZone(null);
+            },
+          }}
+        />
+      ) : (
+        <WritersPanel
+          snapshot={snapshot}
+          tab={writerTab}
+          onChangeTab={setWriterTab}
+          dragHandleProps={{
+            draggable: true,
+            onDragStart: () => setDockDragging('writers'),
+            onDragEnd: () => {
+              setDockDragging(null);
+              setHoverZone(null);
+            },
+          }}
+        />
+      )}
     </div>
   );
 
@@ -279,6 +298,8 @@ export default function App() {
         snapshot={snapshot}
         activeSymbol={activeSymbol}
         onSelectSymbol={setActiveSymbol}
+        marketMode={marketMode}
+        onChangeMarketMode={setMarketMode}
         sourceMode={sourceMode}
         backendOnline={backendOnline}
         alertsOn={alertsOn}
@@ -295,12 +316,17 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-[1800px] flex-1 px-2.5 py-2.5 sm:px-4 sm:py-3 space-y-2.5">
         {!bannerCollapsed ? (
-          <MomentumBanner snapshot={snapshot} onSelectSymbol={setActiveSymbol} />
+          marketMode === 'FUTURES' ? (
+            <FuturesBanner snapshot={snapshot} onSelectSymbol={setActiveSymbol} />
+          ) : (
+            <MomentumBanner snapshot={snapshot} onSelectSymbol={setActiveSymbol} />
+          )
         ) : (
           <div className="terminal-panel flex items-center justify-between px-3 py-1.5 text-[11px]">
             <span className="font-bold text-slate-200">
-              {snapshot.regime} · Max Pain {snapshot.maxPain.current.toLocaleString('en-IN')} · PCR{' '}
-              {snapshot.pcr.toFixed(2)}
+              {marketMode === 'FUTURES'
+                ? `${snapshot.regime} · VWAP ${snapshot.futuresFlow?.vwap ? snapshot.futuresFlow.vwap.toLocaleString('en-IN') : '—'} · Basis ${snapshot.futuresFlow ? `${snapshot.futuresFlow.basis >= 0 ? '+' : ''}${snapshot.futuresFlow.basis.toFixed(2)}` : '—'}`
+                : `${snapshot.regime} · Max Pain ${snapshot.maxPain.current.toLocaleString('en-IN')} · PCR ${snapshot.pcr.toFixed(2)}`}
             </span>
             <button
               onClick={() => setBannerCollapsed(false)}
@@ -332,7 +358,7 @@ export default function App() {
               className="inline-flex items-center gap-1 rounded border border-[#223042] bg-[#10161f] px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:border-emerald-500/40 hover:text-white cursor-pointer"
             >
               <ArrowLeftRight className="h-3 w-3" />
-              Swap Chart / Writers
+              {marketMode === 'FUTURES' ? 'Swap Chart / Order Flow' : 'Swap Chart / Writers'}
             </button>
             <button
               onClick={() => {
@@ -346,17 +372,19 @@ export default function App() {
               <Maximize2 className="h-3 w-3" />
               Reset Sizes
             </button>
-            <button
-              onClick={() => setShowChain((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-medium cursor-pointer ${
-                showChain
-                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
-                  : 'border-[#223042] bg-[#10161f] text-slate-400'
-              }`}
-            >
-              <Table2 className="h-3 w-3" />
-              Option Chain
-            </button>
+            {marketMode === 'OPTIONS' && (
+              <button
+                onClick={() => setShowChain((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                  showChain
+                    ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                    : 'border-[#223042] bg-[#10161f] text-slate-400'
+                }`}
+              >
+                <Table2 className="h-3 w-3" />
+                Option Chain
+              </button>
+            )}
           </div>
         </div>
 
@@ -431,8 +459,8 @@ export default function App() {
           </div>
         </div>
 
-        {/* Independently Resizable Option Chain Window */}
-        {showChain && (
+        {/* Independently Resizable Option Chain Window (Options mode only) */}
+        {marketMode === 'OPTIONS' && showChain && (
           <div>
             <OptionChainTable
               snapshot={snapshot}
@@ -453,7 +481,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-[#16202e] bg-[#0a0f16] px-4 py-2 text-center text-[10.5px] text-slate-500">
-        PulseFlow Desktop · [Ctrl+K / /] Stocks · [M] MCX · [1-5] TF · [Arrows] Pan · [P] Order · [D] Brokers · [?] All Shortcuts
+        PulseFlow Desktop · [F] Options/Futures · [Ctrl+K / /] Stocks · [M] MCX · [1-5] TF · [Arrows] Pan · [P] Order · [D] Feeds · [?] All Shortcuts
       </footer>
 
       <TradingViewModal

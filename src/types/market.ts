@@ -1,5 +1,7 @@
 export type DataSourceMode = 'kite' | 'nse-mcp' | 'dhan' | 'sim';
 
+export type MarketMode = 'OPTIONS' | 'FUTURES';
+
 export type Timeframe = '1m' | '3m' | '5m' | '15m' | '1h';
 
 export type MomentumRegime =
@@ -204,11 +206,69 @@ export interface TrendMeterData {
   putAction: 'PUT WRITING' | 'PUT COVERING';
   putSpeed: number;
   putDeltaLots15m: number;
+  leftLabel?: string;
+  rightLabel?: string;
+  leftTooltip?: string;
+  rightTooltip?: string;
   netSpeedScore: number; // -1 (bearish) .. +1 (bullish)
+}
+
+export interface FuturesDepthLevel {
+  price: number;
+  quantity: number;
+  orders: number;
+}
+
+export interface FuturesFlowBar {
+  time: number;
+  label: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  buyVol: number;
+  sellVol: number;
+  delta: number;
+  cvd: number;
+  vwap: number;
+  volMultiple: number;
+}
+
+export interface FuturesOrderFlowData {
+  contractId: string;
+  contractLabel: string;
+  expiryIso: string;
+  futLtp: number;
+  spotLtp: number;
+  basis: number;
+  basisPct: number;
+  vwap: number;
+  vwapDiff: number;
+  vwapDiffPct: number;
+  volume: number;
+  totalBuyQty: number;
+  totalSellQty: number;
+  bookImbalancePct: number;
+  spread: number;
+  cvd: number;
+  cvd15m: number;
+  buyVolSession: number;
+  sellVolSession: number;
+  buyPctSession: number;
+  avgBarVol: number;
+  oi: number;
+  oiChg: number;
+  buildupLabel: string;
+  depthBuy: FuturesDepthLevel[];
+  depthSell: FuturesDepthLevel[];
+  recentBars: FuturesFlowBar[];
 }
 
 export interface MarketSnapshot {
   symbol: SymbolInfo;
+  marketMode?: MarketMode;
+  futuresFlow?: FuturesOrderFlowData;
   spot: number;
   prevClose: number;
   change: number;

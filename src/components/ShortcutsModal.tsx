@@ -10,6 +10,7 @@ const GROUPS = [
   {
     title: 'Navigation & Search',
     items: [
+      { keys: 'F', desc: 'Toggle Options / Futures mode' },
       { keys: 'Ctrl + K  /  /', desc: 'Search NSE stocks & indices' },
       { keys: 'M  /  Ctrl + M', desc: 'Open MCX Commodities menu' },
       { keys: 'Alt + 1 – 5', desc: 'Switch NIFTY / SENSEX / BANK / FIN / MIDCP' },

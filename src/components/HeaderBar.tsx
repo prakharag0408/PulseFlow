@@ -11,7 +11,7 @@ import {
   Search,
   TrendingUp,
 } from 'lucide-react';
-import { DataSourceMode, MarketSnapshot } from '../types/market';
+import { DataSourceMode, MarketMode, MarketSnapshot } from '../types/market';
 import { MCX_COMMODITIES, PRIMARY_TABS, SYMBOLS } from '../data/symbols';
 import { getMarketSessionStatus } from '../utils/marketHours';
 
@@ -19,6 +19,8 @@ interface HeaderBarProps {
   snapshot: MarketSnapshot;
   activeSymbol: string;
   onSelectSymbol: (sym: string) => void;
+  marketMode: MarketMode;
+  onChangeMarketMode: (mode: MarketMode) => void;
   sourceMode: DataSourceMode;
   backendOnline: boolean;
   alertsOn: boolean;
@@ -37,6 +39,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   snapshot,
   activeSymbol,
   onSelectSymbol,
+  marketMode,
+  onChangeMarketMode,
   sourceMode,
   backendOnline,
   alertsOn,
@@ -238,6 +242,35 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </div>
           </div>
 
+          {/* Options / Futures Mode Switcher Tab (keeps selected stock/index identical) */}
+          <div
+            role="tablist"
+            aria-label="Market segment"
+            className="flex items-center rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5"
+          >
+            {(['OPTIONS', 'FUTURES'] as const).map((mode) => {
+              const active = marketMode === mode;
+              return (
+                <button
+                  key={mode}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onChangeMarketMode(mode)}
+                  title={mode === 'FUTURES' ? 'Switch to Futures & Order Flow (F)' : 'Switch to Options & OI Chain (F)'}
+                  className={`rounded px-2.5 py-1 text-[10.5px] font-bold tracking-wider transition-colors cursor-pointer ${
+                    active
+                      ? mode === 'FUTURES'
+                        ? 'bg-cyan-500 text-[#061217] shadow-sm'
+                        : 'bg-emerald-500 text-[#06120e] shadow-sm'
+                      : 'text-slate-400 hover:bg-[#18212e] hover:text-slate-200'
+                  }`}
+                >
+                  {mode}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Primary index switcher pills */}
           <nav className="flex flex-wrap items-center gap-1 rounded-md border border-[#1e2a3a] bg-[#0f151e] p-0.5 max-w-full">
             {PRIMARY_TABS.map((sym) => {
@@ -403,8 +436,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </div>
           </nav>
 
-          {/* Live Spot Price */}
+          {/* Live Spot / Futures Price */}
           <div className="flex items-baseline gap-2 pl-1">
+            {marketMode === 'FUTURES' && (
+              <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-cyan-200">
+                {snapshot.futuresFlow?.contractLabel || 'FUT'}
+              </span>
+            )}
             <span className="font-mono text-lg sm:text-xl font-bold tracking-tight text-white tabular-nums">
               {snapshot.spot > 0
                 ? snapshot.spot.toLocaleString('en-IN', {
@@ -599,7 +637,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.7.7'}`}
+                  : `v${updateInfo?.currentVersion || '2.0.0'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

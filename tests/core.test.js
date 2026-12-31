@@ -15,10 +15,11 @@ import {
   analyzeMarketFlow,
 } from '../server/oiAnalytics.js';
 import { normalizeNseOptionChain, normalizeDhanOptionChain } from '../server/optionChainNormalizer.js';
-import { sanitizeField } from '../server/updateService.js';
+import { sanitizeField, isAllowedUpdateUrl } from '../server/updateService.js';
 import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.js';
 import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { KiteMcpClient } from '../server/kiteMcpClient.js';
+import { resolveActiveFutureContract, analyzeFuturesOrderFlow } from '../server/futuresService.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -412,4 +413,116 @@ test('fetchMcxOptionChain resolves front-month live MCX futures and builds optio
   assert.ok(atm);
   assert.ok(atm.callIV > 0 && atm.putIV > 0);
   assert.equal(atm.isMaxTheta, true);
+});
+
+test('resolveActiveFutureContract selects highest-OI liquid front-month contract and captures spot', async () => {
+  const mockCall = async (_mode, payload) => {
+    const data = {};
+    for (const id of payload.instruments) {
+      if (id === 'NSE:NIFTY 50') data[id] = { last_price: 25300 };
+      else if (id.includes('JANFUT')) data[id] = { instrument_token: 101, last_price: 25365, oi: 12000000, volume: 3000000 };
+      else if (id.includes('FEBFUT')) data[id] = { instrument_token: 102, last_price: 25490, oi: 1800000, volume: 250000 };
+    }
+    return { data };
+  };
+  const res = await resolveActiveFutureContract('NIFTY', mockCall);
+  assert.equal(res.data.token, 101);
+  assert.equal(res.data.spotPrice, 25300);
+  assert.equal(res.data.quote.last_price, 25365);
+});
+
+test('analyzeFuturesOrderFlow computes real DOM imbalance, Basis, VWAP, CVD, Trend Meter, and BUY/VWAP+ signals', () => {
+  const baseSec = Math.floor(Date.parse('2026-12-31T10:00:00+05:30') / 1000);
+  const candles = [
+    { time: baseSec - 86400, open: 25100, high: 25150, low: 25080, close: 25120, volume: 100000, oi: 11000000 },
+    { time: baseSec, open: 25150, high: 25170, low: 25130, close: 25140, volume: 80000, oi: 11200000 },
+    { time: baseSec + 300, open: 25140, high: 25165, low: 25135, close: 25145, volume: 75000, oi: 11400000 },
+    { time: baseSec + 600, open: 25145, high: 25210, low: 25142, close: 25205, volume: 210000, oi: 11800000 },
+    { time: baseSec + 900, open: 25205, high: 25260, low: 25200, close: 25255, volume: 240000, oi: 12200000 },
+  ];
+  const out = analyzeFuturesOrderFlow({
+    symbol: 'NIFTY',
+    contractId: 'NFO:NIFTY27JANFUT',
+    contractLabel: 'JAN FUT',
+    expiryIso: '2027-01-31',
+    lotSize: 65,
+    spotPrice: 25200,
+    quote: {
+      last_price: 25255,
+      average_price: 25190,
+      volume: 605000,
+      buy_quantity: 250000,
+      sell_quantity: 120000,
+      oi: 12200000,
+      ohlc: { open: 25150, high: 25260, low: 25130, close: 25120 },
+      depth: {
+        buy: [
+          { price: 25254, quantity: 18000, orders: 12 },
+          { price: 25253, quantity: 9000, orders: 5 },
+          { price: 0, quantity: 0, orders: 0 },
+        ],
+        sell: [
+          { price: 25256, quantity: 4000, orders: 3 },
+          { price: 25257, quantity: 6000, orders: 4 },
+        ],
+      },
+    },
+    candles,
+  });
+
+  assert.equal(out.spot, 25255);
+  assert.equal(out.futuresFlow.basis, 55);
+  assert.equal(out.futuresFlow.vwap, 25190);
+  assert.equal(out.futuresFlow.spread, 2);
+  assert.equal(out.futuresFlow.depthBuy.length, 2);
+  assert.equal(out.futuresFlow.depthSell.length, 2);
+  assert.ok(out.futuresFlow.bookImbalancePct > 30);
+  assert.ok(out.futuresFlow.cvd > 0);
+  assert.equal(out.futuresFlow.buildupLabel, 'LONG BUILDUP');
+  assert.equal(out.trendMeter.leftLabel, 'SELL FLOW');
+  assert.equal(out.trendMeter.rightLabel, 'BUY FLOW');
+  assert.ok(out.baselines.some((b) => b.label.startsWith('BID WALL')));
+  assert.ok(out.baselines.some((b) => b.label === 'FUT VWAP'));
+  assert.ok(out.candles.some((c) => c.signalTag === 'VWAP +' || c.signalTag === 'BUY'));
+});
+
+test('analyzeFuturesOrderFlow & isAllowedUpdateUrl handle edge cases cleanly', () => {
+  // Empty depth + zero volume + zero candles + MCX spotPrice = 0 + oiChg = 0
+  const empty = analyzeFuturesOrderFlow({
+    symbol: 'CRUDEOIL',
+    contractId: 'MCX:CRUDEOIL27JANFUT',
+    contractLabel: 'JAN FUT',
+    spotPrice: 0,
+    quote: { last_price: 7500, ohlc: { close: 7480 }, buy_quantity: 0, sell_quantity: 0, oi: 5000, depth: { buy: [], sell: [] } },
+    candles: [],
+  });
+  assert.equal(empty.futuresFlow.basis, 0);
+  assert.equal(empty.futuresFlow.spread, 0);
+  assert.equal(empty.futuresFlow.buildupLabel, 'NEUTRAL');
+  assert.equal(empty.futuresFlow.bookImbalancePct, 0);
+
+  // buy_quantity === 0 while depth.buy has resting liquidity -> must use depth sum, NOT 0!
+  const partialBook = analyzeFuturesOrderFlow({
+    symbol: 'NIFTY',
+    contractId: 'NFO:NIFTY27JANFUT',
+    contractLabel: 'JAN FUT',
+    quote: {
+      last_price: 25300,
+      buy_quantity: 0,
+      sell_quantity: 0,
+      depth: {
+        buy: [{ price: 25299, quantity: 6500, orders: 4 }],
+        sell: [{ price: 25301, quantity: 3250, orders: 2 }],
+      },
+    },
+    candles: [],
+  });
+  assert.equal(partialBook.futuresFlow.totalBuyQty, 6500);
+  assert.equal(partialBook.futuresFlow.totalSellQty, 3250);
+  assert.ok(partialBook.futuresFlow.bookImbalancePct > 30);
+
+  // Update URL allowlist blocks arbitrary hosts & plain HTTP
+  assert.equal(isAllowedUpdateUrl('https://github.com/prakharag0408/PulseFlow/releases/latest/download/version.json'), true);
+  assert.equal(isAllowedUpdateUrl('https://evil.example.com/version.json'), false);
+  assert.equal(isAllowedUpdateUrl('http://github.com/prakharag0408/PulseFlow/releases/latest/download/version.json'), false);
 });

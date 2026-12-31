@@ -42,7 +42,7 @@ export const TradingViewModal: React.FC<TradingViewModalProps> = ({
     wrapper.className = 'tradingview-widget-container__widget h-full w-full';
     containerRef.current.appendChild(wrapper);
     containerRef.current.appendChild(script);
-  }, [open, symbol]);
+  }, [open, symbol.tvSymbol, symbol.displayName]);
 
   if (!open) return null;
 

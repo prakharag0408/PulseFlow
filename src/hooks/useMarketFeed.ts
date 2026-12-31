@@ -4,6 +4,7 @@ import {
   DataSourceMode,
   DhanConfigState,
   EventLogEntry,
+  MarketMode,
   MarketSnapshot,
   MaxPainInfo,
   MomentumRegime,
@@ -196,12 +197,127 @@ interface BackendOptionChainPayload {
   source: string;
 }
 
+function buildSimFuturesSnapshot(baseSnap: MarketSnapshot): MarketSnapshot {
+  const step = Math.max(0.5, baseSnap.symbol.strikeStep >= 50 ? 1 : 0.5);
+  const alreadyFutures = baseSnap.marketMode === 'FUTURES';
+  const spotLtp = alreadyFutures
+    ? Number((baseSnap.spot / 1.0022).toFixed(2))
+    : baseSnap.spot;
+  const futLtp = alreadyFutures
+    ? Number(baseSnap.spot.toFixed(2))
+    : Number((spotLtp * 1.0022).toFixed(2));
+  const shift = alreadyFutures ? 0 : Number((futLtp - baseSnap.spot).toFixed(2));
+  const basis = Number((futLtp - spotLtp).toFixed(2));
+  const basisPct = spotLtp > 0 ? Number(((basis / spotLtp) * 100).toFixed(2)) : 0;
+  const lot = Math.max(1, baseSnap.symbol.lotSize || 1);
+  const depthBuy = Array.from({ length: 5 }, (_, i) => ({
+    price: Number((futLtp - (i + 1) * step).toFixed(2)),
+    quantity: (14 - i * 2) * lot,
+    orders: 6 - i,
+  }));
+  const depthSell = Array.from({ length: 5 }, (_, i) => ({
+    price: Number((futLtp + (i + 1) * step).toFixed(2)),
+    quantity: (12 - i * 2) * lot,
+    orders: 5 - Math.min(4, i),
+  }));
+  const shiftedCandles = shift
+    ? baseSnap.candles.map((c) => ({
+        ...c,
+        open: Number((c.open + shift).toFixed(2)),
+        high: Number((c.high + shift).toFixed(2)),
+        low: Number((c.low + shift).toFixed(2)),
+        close: Number((c.close + shift).toFixed(2)),
+      }))
+    : baseSnap.candles;
+  let cvd = 0;
+  let buyVolSession = 0;
+  let sellVolSession = 0;
+  const bars = shiftedCandles.slice(-24).map((c) => {
+    const rng = Math.max(0.05, c.high - c.low);
+    const ratio = Math.max(0.1, Math.min(0.9, (c.close - c.low) / rng));
+    const buyVol = Math.round(c.volume * ratio);
+    const sellVol = Math.max(0, c.volume - buyVol);
+    const delta = buyVol - sellVol;
+    cvd += delta;
+    buyVolSession += buyVol;
+    sellVolSession += sellVol;
+    return {
+      time: c.time,
+      label: c.label,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: c.volume,
+      buyVol,
+      sellVol,
+      delta,
+      cvd,
+      vwap: Number(((c.high + c.low + c.close) / 3).toFixed(2)),
+      volMultiple: 1.1,
+    };
+  });
+  const totalVol = buyVolSession + sellVolSession;
+  const buyPctSession = totalVol > 0 ? Number(((buyVolSession / totalVol) * 100).toFixed(1)) : 50;
+  const vwap = bars.length ? bars[bars.length - 1].vwap : futLtp;
+  const totalBuyQty = depthBuy.reduce((s, l) => s + l.quantity, 0);
+  const totalSellQty = depthSell.reduce((s, l) => s + l.quantity, 0);
+  const tvFut = baseSnap.symbol.tvSymbol.endsWith('1!')
+    ? baseSnap.symbol.tvSymbol
+    : `${baseSnap.symbol.tvSymbol}1!`;
+  return {
+    ...baseSnap,
+    symbol: { ...baseSnap.symbol, tvSymbol: tvFut },
+    marketMode: 'FUTURES',
+    spot: futLtp,
+    prevClose: Number((baseSnap.prevClose + shift).toFixed(2)),
+    candles: shiftedCandles,
+    optionChain: [],
+    callWriters: [],
+    putWriters: [],
+    sourceLabel: 'Replay Sim (Synthetic Futures)',
+    trendMeter: baseSnap.trendMeter
+      ? { ...baseSnap.trendMeter, leftLabel: 'SELL FLOW', rightLabel: 'BUY FLOW' }
+      : NEUTRAL_TREND_METER,
+    futuresFlow: {
+      contractId: `${baseSnap.symbol.exchange}:${baseSnap.symbol.symbol}FUT`,
+      contractLabel: 'SIM FUT',
+      expiryIso: '',
+      futLtp,
+      spotLtp,
+      basis,
+      basisPct,
+      vwap,
+      vwapDiff: Number((futLtp - vwap).toFixed(2)),
+      vwapDiffPct: vwap > 0 ? Number((((futLtp - vwap) / vwap) * 100).toFixed(2)) : 0,
+      volume: totalVol,
+      totalBuyQty,
+      totalSellQty,
+      bookImbalancePct: Number((((totalBuyQty - totalSellQty) / Math.max(1, totalBuyQty + totalSellQty)) * 100).toFixed(1)),
+      spread: Number((depthSell[0].price - depthBuy[0].price).toFixed(2)),
+      cvd,
+      cvd15m: bars.slice(-3).reduce((s, b) => s + b.delta, 0),
+      buyVolSession,
+      sellVolSession,
+      buyPctSession,
+      avgBarVol: Math.round(totalVol / Math.max(1, bars.length)),
+      oi: 0,
+      oiChg: 0,
+      buildupLabel: cvd >= 0 ? 'LONG BUILDUP' : 'SHORT BUILDUP',
+      depthBuy,
+      depthSell,
+      recentBars: [...bars].reverse(),
+    },
+  };
+}
+
 export function useMarketFeed(
   symbolCode: string,
   timeframe: Timeframe,
   sourceMode: DataSourceMode,
   refreshSec: number,
-  alertsOn: boolean
+  alertsOn: boolean,
+  marketMode: MarketMode = 'OPTIONS'
 ) {
   const symbolInfo = findSymbol(symbolCode);
   const [snapshot, setSnapshot] = useState<MarketSnapshot>(() =>
@@ -250,11 +366,151 @@ export function useMarketFeed(
     // Replay Sim mode ONLY when user explicitly selected 'sim'
     if (sourceMode === 'sim') {
       const simSnap = generateSnapshot({ ...info, lotSize: activeLotSize }, 'Replay Sim (Synthetic)');
-      setSnapshot(simSnap);
+      setSnapshot(marketMode === 'FUTURES' ? buildSimFuturesSnapshot(simSnap) : simSnap);
       return true;
     }
 
     const qs = `symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}&lotSize=${activeLotSize}`;
+
+    // ---------------------------------------------------------------------
+    // FUTURES MODE: real live Futures quote + 5-level DOM + Order Flow CVD
+    // (Leaves OPTIONS mode code path below 100% untouched!)
+    // ---------------------------------------------------------------------
+    if (marketMode === 'FUTURES') {
+      const session = getMarketSessionStatus(info.exchange);
+      let futPayload: {
+        spot: number;
+        prevClose: number;
+        lotSize: number;
+        expiry: string;
+        contractLabel: string;
+        regime: MomentumRegime;
+        regimeSubtitle: string;
+        biasScore: number;
+        speedMultiple: number;
+        normalLotsApprox: number;
+        trendMeter: TrendMeterData;
+        baselines: OrderBaseline[];
+        candles: CandlePoint[];
+        futuresFlow: MarketSnapshot['futuresFlow'];
+      } | null = null;
+      let futErr = '';
+
+      if (sourceMode === 'kite') {
+        try {
+          const res = await fetch(`/api/kite/futures?${qs}`, { signal: controller.signal });
+          const json = await res.json().catch(() => null);
+          if (res.ok && json?.ok && json?.normalized) {
+            futPayload = json.normalized;
+          } else {
+            futErr = json?.error || `Kite Futures HTTP ${res.status}`;
+          }
+        } catch (e) {
+          if (controller.signal.aborted) return 'aborted' as const;
+          futErr = e instanceof Error ? e.message : 'Kite Futures unreachable';
+        }
+      } else {
+        futErr = 'Live Futures Order Flow & 5-level DOM require Zerodha Kite MCP. Switch Data Feed to Kite MCP.';
+      }
+
+      if (seq !== reqSeqRef.current || controller.signal.aborted) return 'aborted' as const;
+
+      if (!futPayload) {
+        setSnapshot((prev) =>
+          prev.spot > 0 && prev.symbol.symbol === info.symbol && prev.marketMode === 'FUTURES' && !prev.sourceLabel.includes('Sim')
+            ? {
+                ...prev,
+                isLiveFeed: false,
+                sourceLabel: `Futures Feed Disconnected (${futErr || 'retrying...'})`,
+                feedError: futErr,
+              }
+            : {
+                ...createEmptyLiveSnapshot(
+                  { ...info, lotSize: activeLotSize },
+                  `Futures Feed Offline · ${futErr || 'Check Data Source'}`
+                ),
+                marketMode: 'FUTURES',
+                bullishMovers: moversRef.current.bullish,
+                bearishMovers: moversRef.current.bearish,
+                liquidCount: moversRef.current.liquidCount,
+                totalFO: moversRef.current.totalFO,
+                feedError: futErr,
+              }
+        );
+        return false;
+      }
+
+      const realSpot = Number(futPayload.spot || 0);
+      const realPrevClose = Number(futPayload.prevClose || realSpot);
+      const change = Number((realSpot - realPrevClose).toFixed(2));
+      const changePct = Number(((change / Math.max(1, realPrevClose)) * 100).toFixed(2));
+      const closedSuffix = !session.isOpen ? ' · Market Closed (EOD)' : '';
+      const userBaselines = customBaselinesRef.current[`FUT:${info.symbol.toUpperCase()}`] || [];
+      const tvFut = info.tvSymbol.endsWith('1!') ? info.tvSymbol : `${info.tvSymbol}1!`;
+      const anchoredInfo: SymbolInfo = {
+        ...info,
+        tvSymbol: tvFut,
+        lotSize: Number(futPayload.lotSize || activeLotSize),
+        basePrice: realSpot,
+        expiryLabel: futPayload.contractLabel || info.expiryLabel,
+      };
+      const liveCandles: CandlePoint[] = (futPayload.candles || []).map((c) => ({
+        ...c,
+        label: timeframe === '1h' ? formatTimeLabel(c.time, '1h') : c.label,
+      }));
+
+      setSnapshot((prev) => {
+        if (
+          prev.symbol.symbol === anchoredInfo.symbol &&
+          prev.marketMode === 'FUTURES' &&
+          prev.spot > 0 &&
+          prev.regime !== futPayload!.regime &&
+          alertsRef.current
+        ) {
+          playAlertBeep(futPayload!.biasScore > 0 ? 'bull' : futPayload!.biasScore < 0 ? 'bear' : 'neutral');
+        }
+        return {
+          symbol: anchoredInfo,
+          marketMode: 'FUTURES',
+          futuresFlow: futPayload!.futuresFlow,
+          spot: realSpot,
+          prevClose: realPrevClose,
+          change,
+          changePct,
+          regime: futPayload!.regime,
+          regimeSubtitle: futPayload!.regimeSubtitle,
+          speedMultiple: futPayload!.speedMultiple,
+          normalBandPct: 0,
+          normalLotsApprox: futPayload!.normalLotsApprox,
+          biasScore: futPayload!.biasScore,
+          trendMeter: futPayload!.trendMeter,
+          maxPain: { current: 0, previous: 0, upcoming: 0, chancePct: 0, upPct: 0, samePct: 100, downPct: 0 },
+          pcr: 0,
+          totalCallOI: 0,
+          totalPutOI: 0,
+          candles: liveCandles,
+          baselines: [...userBaselines, ...(futPayload!.baselines || [])],
+          callWriters: [],
+          putWriters: [],
+          callSummary: { entered: 0, trapped: 0, exited: 0 },
+          putSummary: { entered: 0, trapped: 0, exited: 0 },
+          optionChain: [],
+          bullishMovers: moversRef.current.bullish,
+          bearishMovers: moversRef.current.bearish,
+          liquidCount: moversRef.current.liquidCount,
+          totalFO: moversRef.current.totalFO,
+          vix: 0,
+          refreshSeconds: refreshSec,
+          marketOpen: session.isOpen,
+          historySessions: liveCandles.length > 0 ? Math.max(1, Math.round(liveCandles.length / 75)) : 1,
+          lastUpdated: nowIST(),
+          sourceLabel: `LIVE · KITE FUTURES (${futPayload!.contractLabel})${closedSuffix}`,
+          isLiveFeed: session.isOpen,
+        };
+      });
+      setBackendOnline(true);
+      return true;
+    }
     let chartRes: {
       ok?: boolean;
       spot?: number;
@@ -451,19 +707,24 @@ export function useMarketFeed(
     });
     setBackendOnline(true);
     return true;
-  }, [symbolCode, timeframe, sourceMode, refreshSec]);
+  }, [symbolCode, timeframe, sourceMode, refreshSec, marketMode]);
 
   const prevFeedKeyRef = useRef('');
   useEffect(() => {
     const info = findSymbol(symbolCode);
-    const feedChanged = prevFeedKeyRef.current !== '' && prevFeedKeyRef.current !== sourceMode;
-    prevFeedKeyRef.current = sourceMode;
+    const feedKey = `${sourceMode}:${marketMode}`;
+    const feedChanged = prevFeedKeyRef.current !== '' && prevFeedKeyRef.current !== feedKey;
+    prevFeedKeyRef.current = feedKey;
     if (sourceMode !== 'sim') {
       setSnapshot((prev) =>
         !feedChanged && prev.symbol.symbol === info.symbol && !prev.sourceLabel.includes('Sim')
           ? prev
           : {
-              ...createEmptyLiveSnapshot(info, `Loading live ${info.displayName}...`),
+              ...createEmptyLiveSnapshot(
+                info,
+                `Loading live ${info.displayName}${marketMode === 'FUTURES' ? ' Futures' : ''}...`
+              ),
+              marketMode,
               bullishMovers: moversRef.current.bullish,
               bearishMovers: moversRef.current.bearish,
               liquidCount: moversRef.current.liquidCount,
@@ -473,15 +734,16 @@ export function useMarketFeed(
     }
     void (async () => {
       const ok = await fetchLiveAll();
+      if (ok === 'aborted') return;
       pushLog({
         type: 'DATA',
         side: ok ? 'BULL' : 'BEAR',
         message: ok
-          ? `Synced ${sourceMode === 'sim' ? 'replay sim' : 'live exchange feed'} for ${info.displayName} (${timeframe})`
-          : `Live feed unavailable for ${info.displayName} (${sourceMode.toUpperCase()})`,
+          ? `Synced ${sourceMode === 'sim' ? 'replay sim' : 'live exchange feed'} for ${info.displayName} ${marketMode} (${timeframe})`
+          : `Live ${marketMode.toLowerCase()} feed unavailable for ${info.displayName} (${sourceMode.toUpperCase()})`,
       });
     })();
-  }, [symbolCode, timeframe, sourceMode, fetchLiveAll, pushLog]);
+  }, [symbolCode, timeframe, sourceMode, marketMode, fetchLiveAll, pushLog]);
 
   const syncCatalogAndMovers = useCallback(async () => {
     try {
@@ -505,6 +767,8 @@ export function useMarketFeed(
     } catch {
       // keep built-in lots
     }
+    // Only fetch Kite-backed F&O movers when using Kite feed (never trigger Kite login popups on Dhan/NSE/Sim!)
+    if (sourceMode !== 'kite') return;
     try {
       const mr = await fetch('/api/fno/movers');
       if (mr.ok) {
@@ -516,17 +780,13 @@ export function useMarketFeed(
             liquidCount: Number(md.liquidCount || 0),
             totalFO: Number(md.totalFO || 0),
           };
-          setSnapshot((prev) =>
-            sourceMode === 'sim'
-              ? prev
-              : {
-                  ...prev,
-                  bullishMovers: moversRef.current.bullish,
-                  bearishMovers: moversRef.current.bearish,
-                  liquidCount: moversRef.current.liquidCount,
-                  totalFO: moversRef.current.totalFO,
-                }
-          );
+          setSnapshot((prev) => ({
+            ...prev,
+            bullishMovers: moversRef.current.bullish,
+            bearishMovers: moversRef.current.bearish,
+            liquidCount: moversRef.current.liquidCount,
+            totalFO: moversRef.current.totalFO,
+          }));
         }
       }
     } catch {
@@ -561,7 +821,8 @@ export function useMarketFeed(
     if (sourceMode === 'sim') {
       const softTick = setInterval(() => {
         setSnapshot((prev) => {
-          const next = tickSnapshot(prev);
+          const nextBase = tickSnapshot(prev);
+          const next = marketMode === 'FUTURES' ? buildSimFuturesSnapshot(nextBase) : nextBase;
           if (next.regime !== prev.regime && alertsRef.current) {
             playAlertBeep(next.biasScore > 0 ? 'bull' : next.biasScore < 0 ? 'bear' : 'neutral');
           }
@@ -672,7 +933,7 @@ export function useMarketFeed(
         id: `custom-${Date.now()}`,
         timestamp: nowIST().slice(0, 5),
       };
-      const symKey = symbolCode.toUpperCase();
+      const symKey = `${marketMode === 'FUTURES' ? 'FUT:' : ''}${symbolCode.toUpperCase()}`;
       customBaselinesRef.current[symKey] = [entry, ...(customBaselinesRef.current[symKey] || [])];
       setSnapshot((prev) => ({
         ...prev,
@@ -689,12 +950,12 @@ export function useMarketFeed(
         playAlertBeep(entry.side === 'BUY' ? 'bull' : 'bear');
       }
     },
-    [pushLog, symbolCode]
+    [pushLog, symbolCode, marketMode]
   );
 
   const toggleBaselineState = useCallback(
     (id: string) => {
-      const symKey = symbolCode.toUpperCase();
+      const symKey = `${marketMode === 'FUTURES' ? 'FUT:' : ''}${symbolCode.toUpperCase()}`;
       if (customBaselinesRef.current[symKey]) {
         customBaselinesRef.current[symKey] = customBaselinesRef.current[symKey].map((b) =>
           b.id === id ? { ...b, state: b.state === 'GIVEN' ? 'EXECUTING' : 'GIVEN' } : b
@@ -707,7 +968,7 @@ export function useMarketFeed(
         ),
       }));
     },
-    [symbolCode]
+    [symbolCode, marketMode]
   );
 
   const saveDhanConfig = useCallback(

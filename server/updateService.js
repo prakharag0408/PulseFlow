@@ -197,17 +197,32 @@ function launchSilentInstallAndRelaunch(installerPath) {
   }).unref();
 }
 
+const OFFICIAL_RELEASE_PREFIX = 'https://github.com/prakharag0408/PulseFlow/';
+
+export function isAllowedUpdateUrl(url) {
+  const s = String(url || '').trim();
+  if (!/^https:\/\//i.test(s)) return false;
+  if (process.env.UPDATE_FEED_URL && s === process.env.UPDATE_FEED_URL) return true;
+  return s.startsWith(OFFICIAL_RELEASE_PREFIX);
+}
+
 export async function downloadAndInstallUpdate(currentVersion) {
+  if (downloadState.status === 'downloading') {
+    throw new Error('An update download is already in progress.');
+  }
   const check = await fetchManifestForDevice(currentVersion);
   if (!check.ok) throw new Error('Update check failed');
   if (!isValidSemver(check.latestVersion)) {
     throw new Error('Invalid version string in update manifest.');
   }
 
-  // Option A: remote HTTPS download URL (NO plain HTTP allowed!)
+  // Option A: remote HTTPS download URL (official GitHub Releases + mandatory SHA-256!)
   if (check.downloadUrl) {
-    if (!/^https:\/\//i.test(check.downloadUrl)) {
-      throw new Error('Refusing insecure non-HTTPS update URL.');
+    if (!isAllowedUpdateUrl(check.downloadUrl)) {
+      throw new Error('Refusing untrusted update download URL.');
+    }
+    if (!check.sha256 || !/^[a-f0-9]{64}$/.test(check.sha256)) {
+      throw new Error('Refusing update installer without a valid SHA-256 checksum.');
     }
     downloadState.status = 'downloading';
     downloadState.progress = 2;
@@ -217,6 +232,7 @@ export async function downloadAndInstallUpdate(currentVersion) {
     const targetPath = path.join(os.tmpdir(), `PulseFlow-Setup-v${check.latestVersion}.exe`);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 180_000);
+    let out = null;
 
     try {
       const res = await fetch(check.downloadUrl, { redirect: 'follow', signal: controller.signal });
@@ -225,7 +241,7 @@ export async function downloadAndInstallUpdate(currentVersion) {
 
       const total = Number(res.headers.get('content-length') || 0);
       const reader = res.body.getReader();
-      const out = fs.createWriteStream(targetPath);
+      out = fs.createWriteStream(targetPath);
       let writeErr = null;
       out.on('error', (err) => {
         writeErr = err;
@@ -245,18 +261,17 @@ export async function downloadAndInstallUpdate(currentVersion) {
       await new Promise((resolve, reject) => {
         out.end(() => (writeErr ? reject(writeErr) : resolve()));
       });
+      out = null;
 
       if (received === 0 || (total > 0 && received !== total)) {
-        fs.unlinkSync(targetPath);
+        try { fs.unlinkSync(targetPath); } catch { /* ignore */ }
         throw new Error('Incomplete installer download.');
       }
 
-      if (check.sha256) {
-        const actualHash = await computeFileSha256(targetPath);
-        if (actualHash !== check.sha256) {
-          fs.unlinkSync(targetPath);
-          throw new Error(`SHA-256 mismatch! Expected ${check.sha256.slice(0, 12)}..., got ${actualHash.slice(0, 12)}...`);
-        }
+      const actualHash = await computeFileSha256(targetPath);
+      if (actualHash !== check.sha256) {
+        try { fs.unlinkSync(targetPath); } catch { /* ignore */ }
+        throw new Error(`SHA-256 mismatch! Expected ${check.sha256.slice(0, 12)}..., got ${actualHash.slice(0, 12)}...`);
       }
 
       downloadState.status = 'installing';
@@ -265,6 +280,12 @@ export async function downloadAndInstallUpdate(currentVersion) {
       launchSilentInstallAndRelaunch(targetPath);
       requestQuitCallback();
       return { ok: true, mode: 'downloaded-silent', path: targetPath };
+    } catch (err) {
+      if (out) {
+        try { out.destroy(); } catch { /* ignore */ }
+      }
+      try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch { /* ignore */ }
+      throw err;
     } finally {
       clearTimeout(timer);
     }

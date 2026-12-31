@@ -9,6 +9,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.0.0',
+    date: '31 Dec 2026',
+    highlights: [
+      'NEW FUTURES & ORDER FLOW MODE: top-bar OPTIONS | FUTURES switcher (shortcut [F]) keeps your active index, F&O stock, or MCX commodity selected while switching seamlessly to live front-month Futures — Options window stays 100% untouched',
+      'LIVE 5-LEVEL ORDER BOOK (DOM) & FLOW TAPE / CVD: replaces Option Writers & Option Chain in Futures mode with real Kite 5-level Bid/Ask depth, Spread, Book Imbalance bar, Bar-by-Bar Buy/Sell Delta, Cumulative Volume Delta (CVD), Exchange VWAP, Futures Basis (Fut − Spot), and Long/Short Buildup classification — click any Bid/Ask level to drop an order baseline on the chart',
+      'TREND METER & CHART ORDER-FLOW SIGNALS: keeps the Dual-Gauge Trend & Speed Meter live with SELL FLOW vs BUY FLOW speed, plots BID/ASK wall + VWAP baselines, and fires BUY, SELL, VWAP+, VWAP-, D-A & S-A order-flow signals with hover reason cards (plus continuous 1! Futures in TradingView)',
+      'WHOLE-REPO AUDIT & QUALITY HARDENING: fixed Replay Sim Futures compounding bug, 1m/3m full-session CVD/VWAP accuracy, Day High/Low IST-session filtering, TradingView modal 8s reload bug, non-Kite background Kite login popups, Kite stdin EPIPE guard, Dhan API timeouts, and strict GitHub-only SHA-256 updater enforcement',
+    ],
+  },
+  {
     version: '1.7.7',
     date: '31 Dec 2026',
     highlights: [

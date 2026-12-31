@@ -18,6 +18,7 @@ import { nseClient } from './nseClient.js';
 import { dhanClient, DHAN_SECURITY_MAP } from './dhanClient.js';
 import { kiteMcpClient } from './kiteMcpClient.js';
 import { isMcxSymbol, fetchMcxChart, fetchMcxOptionChain } from './mcxService.js';
+import { fetchKiteFutures } from './futuresService.js';
 import { getFnoCatalog, getFnoMovers } from './fnoService.js';
 import { getDeviceInfo, saveDeviceFeedUrl } from './deviceInfo.js';
 import {
@@ -29,6 +30,7 @@ import {
   downloadAndInstallUpdate,
   downloadState,
   setQuitHandler,
+  isAllowedUpdateUrl,
 } from './updateService.js';
 import {
   normalizeNseOptionChain,
@@ -142,8 +144,8 @@ export function createBridgeApp(port = 8787) {
 
   app.post('/api/device/feed', (req, res) => {
     const rawUrl = String(req.body?.updateFeedUrl || '').trim();
-    if (rawUrl && !/^https:\/\//i.test(rawUrl)) {
-      return res.status(400).json({ ok: false, error: 'Update feed URL must start with https://' });
+    if (rawUrl && !isAllowedUpdateUrl(rawUrl)) {
+      return res.status(400).json({ ok: false, error: 'Update feed URL must point to official PulseFlow GitHub Releases.' });
     }
     const saved = saveDeviceFeedUrl(rawUrl);
     res.json({ ok: true, updateFeedUrl: saved, device: getDeviceInfo(getCurrentVersion()) });
@@ -242,6 +244,9 @@ export function createBridgeApp(port = 8787) {
   app.get('/api/kite/chart', async (req, res) => {
     const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
     if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    if (!kiteMcpClient.ready && kiteMcpClient.initPromise) {
+      return res.status(503).json({ ok: false, source: 'kite-mcp', symbol, error: 'Waiting for Kite browser login to finish...' });
+    }
     const tf = String(req.query.tf || '5m');
     try {
       if (isMcxSymbol(symbol)) {
@@ -261,6 +266,9 @@ export function createBridgeApp(port = 8787) {
   app.get('/api/kite/option-chain', async (req, res) => {
     const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
     if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    if (!kiteMcpClient.ready && kiteMcpClient.initPromise) {
+      return res.status(503).json({ ok: false, source: 'kite-mcp', symbol, error: 'Waiting for Kite browser login to finish...' });
+    }
     const tf = String(req.query.tf || '5m');
     const lotSize = Number(req.query.lotSize || 0);
     try {
@@ -282,6 +290,28 @@ export function createBridgeApp(port = 8787) {
         source: 'kite-mcp',
         symbol,
         error: err instanceof Error ? err.message : 'Kite MCP option chain failed',
+      });
+    }
+  });
+
+  app.get('/api/kite/futures', async (req, res) => {
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    if (!kiteMcpClient.ready && kiteMcpClient.initPromise) {
+      return res.status(503).json({ ok: false, source: 'kite-mcp', mode: 'FUTURES', symbol, error: 'Waiting for Kite browser login to finish...' });
+    }
+    const tf = String(req.query.tf || '5m');
+    const lotSize = Number(req.query.lotSize || 0);
+    try {
+      const normalized = await fetchKiteFutures(symbol, tf, lotSize, kiteMcpClient);
+      res.json({ ok: true, source: 'kite-mcp', mode: 'FUTURES', symbol, normalized });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        source: 'kite-mcp',
+        mode: 'FUTURES',
+        symbol,
+        error: err instanceof Error ? err.message : 'Kite MCP futures feed failed',
       });
     }
   });

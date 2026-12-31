@@ -200,6 +200,8 @@ export class DhanClient {
       };
     }
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
     try {
       const res = await fetch(`${DHAN_BASE}/RenewToken`, {
         method: 'POST',
@@ -208,6 +210,7 @@ export class DhanClient {
           'access-token': this.accessToken,
           dhanClientId: this.clientId,
         },
+        signal: controller.signal,
       });
       const body = await res.json().catch(() => ({}));
       if (res.ok && body?.accessToken) {
@@ -228,6 +231,8 @@ export class DhanClient {
       };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'RenewToken network error' };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -316,20 +321,27 @@ export class DhanClient {
 
     let targetExpiry = expiry;
     if (!targetExpiry) {
-      const expRes = await fetch(`${DHAN_BASE}/optionchain/expirylist`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify({
-          UnderlyingScrip: mapping.scrip,
-          UnderlyingSeg: mapping.seg,
-        }),
-      });
-      if (expRes.status === 401) {
-        const b = await expRes.json().catch(() => ({}));
-        throw new Error(this.diagnose401(b));
+      const expCtrl = new AbortController();
+      const expTimer = setTimeout(() => expCtrl.abort(), 10_000);
+      try {
+        const expRes = await fetch(`${DHAN_BASE}/optionchain/expirylist`, {
+          method: 'POST',
+          headers: this.getHeaders(),
+          body: JSON.stringify({
+            UnderlyingScrip: mapping.scrip,
+            UnderlyingSeg: mapping.seg,
+          }),
+          signal: expCtrl.signal,
+        });
+        if (expRes.status === 401) {
+          const b = await expRes.json().catch(() => ({}));
+          throw new Error(this.diagnose401(b));
+        }
+        const expJson = await expRes.json();
+        targetExpiry = expJson?.data?.[0];
+      } finally {
+        clearTimeout(expTimer);
       }
-      const expJson = await expRes.json();
-      targetExpiry = expJson?.data?.[0];
     }
 
     if (!targetExpiry) {

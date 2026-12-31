@@ -63,6 +63,12 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    setAutoRenew(Boolean(dhanStatus.autoRenew ?? true));
+    setPersistLocal(Boolean(dhanStatus.persistLocal ?? false));
+  }, [open, dhanStatus.autoRenew, dhanStatus.persistLocal]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();

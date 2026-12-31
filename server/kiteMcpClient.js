@@ -108,6 +108,8 @@ export class KiteMcpClient {
             });
       this.proc = proc;
       this.lastAuthUrl = null;
+      // Prevent unhandled EPIPE crash if mcp-remote exits right before stdin.write()
+      proc.stdin.on('error', () => {});
 
       let stderrTail = '';
       proc.stderr.on('data', (chunk) => {
@@ -195,7 +197,9 @@ export class KiteMcpClient {
 
   rawRequest(method, params, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
-      if (!this.proc || this.proc.killed) return reject(new Error('Kite MCP not running'));
+      if (!this.proc || this.proc.killed || !this.proc.stdin?.writable) {
+        return reject(new Error('Kite MCP not running'));
+      }
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);

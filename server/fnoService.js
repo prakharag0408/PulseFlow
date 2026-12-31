@@ -126,7 +126,7 @@ export async function getFnoCatalog() {
       : { tradeDate: cache.payload?.tradeDate || '', symbols: cache.payload?.banned || [] };
 
   const payload = {
-    ok: items.length > 0 || ban.symbols.length >= 0,
+    ok: items.length > 0,
     tradeDate: ban.tradeDate,
     banned: ban.symbols,
     totalCount: items.length,
@@ -141,6 +141,17 @@ export async function getFnoCatalog() {
 export async function getFnoMovers(kiteClient) {
   if (moversCache.payload && Date.now() - moversCache.ts < MOVERS_TTL_MS) {
     return moversCache.payload;
+  }
+  // Never trigger an unrequested Kite OAuth browser popup when user is signed out or using another feed
+  if (!kiteClient?.ready) {
+    return {
+      ok: true,
+      bullish: moversCache.payload?.bullish || [],
+      bearish: moversCache.payload?.bearish || [],
+      liquidCount: moversCache.payload?.liquidCount || 0,
+      totalFO: moversCache.payload?.totalFO || 0,
+      fetchedAt: new Date().toISOString(),
+    };
   }
   const catalog = await getFnoCatalog();
   const stocks = catalog.items.filter((x) => x.category === 'STOCK').map((x) => `NSE:${x.symbol}`).slice(0, 400);

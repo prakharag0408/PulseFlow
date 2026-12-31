@@ -386,10 +386,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       }
     }
 
-    // Key Reference Lines: DH / DL / PDC
+    // Key Reference Lines: DH / DL / PDC (strictly today's latest IST session date)
     if (showKeyLevelsRef.current && snap.candles.length > 0) {
-      const dayHigh = Math.max(...snap.candles.map((c) => c.high));
-      const dayLow = Math.min(...snap.candles.map((c) => c.low));
+      const toIstDate = (ts: number) =>
+        new Date(ts * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      const latestDate = toIstDate(snap.candles[snap.candles.length - 1].time);
+      const todayCandles = snap.candles.filter((c) => toIstDate(c.time) === latestDate);
+      const dhSrc = todayCandles.length > 0 ? todayCandles : snap.candles;
+      const dayHigh = Math.max(...dhSrc.map((c) => c.high));
+      const dayLow = Math.min(...dhSrc.map((c) => c.low));
       const keyLevels = [
         { p: dayHigh, label: 'DH', color: 'rgba(16, 185, 129, 0.55)' },
         { p: dayLow, label: 'DL', color: 'rgba(244, 63, 94, 0.55)' },
@@ -585,7 +590,13 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('CE · PE · Net OI Flow (Lakhs)  ↕ drag bar', leftPad + 4, oiTop - 1);
+    ctx.fillText(
+      snap.marketMode === 'FUTURES'
+        ? 'Sell · Buy · CVD Flow (Lakhs)  ↕ drag bar'
+        : 'CE · PE · Net OI Flow (Lakhs)  ↕ drag bar',
+      leftPad + 4,
+      oiTop - 1
+    );
 
     const oiVals = slice.flatMap((c) => [c.ceOiFlow, c.peOiFlow, c.netOiFlow, 0]);
     const minOI = Math.min(...oiVals);
@@ -965,11 +976,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const submitBaseline = () => {
     const parsed = Number(orderPrice || snapshot.spot.toFixed(0));
     if (!Number.isFinite(parsed) || parsed <= 0) return;
+    const isFut = snapshot.marketMode === 'FUTURES';
     onAddBaseline({
       price: parsed,
       side: orderSide,
-      label: orderSide === 'BUY' ? 'PE writer' : 'CE writer',
-      strike: Math.round(parsed / snapshot.symbol.strikeStep) * snapshot.symbol.strikeStep,
+      label: isFut
+        ? orderSide === 'BUY'
+          ? 'BUY order'
+          : 'SELL order'
+        : orderSide === 'BUY'
+          ? 'PE writer'
+          : 'CE writer',
+      strike: isFut
+        ? Number(parsed.toFixed(2))
+        : Math.round(parsed / snapshot.symbol.strikeStep) * snapshot.symbol.strikeStep,
       state: orderState,
       lots: 50,
     });
@@ -1208,32 +1228,59 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               </div>
 
               <div className="mt-2 grid grid-cols-2 gap-1.5 rounded border border-[#1f2d3d] bg-[#080d13]/90 p-1.5 font-mono text-[9.5px] tabular-nums">
-                <div>
-                  <span className="text-slate-500">15m PE: </span>
-                  <span className={detail.metrics.peDelta15mLots >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
-                    {detail.metrics.peDelta15mLots >= 0 ? '+' : ''}
-                    {detail.metrics.peDelta15mLots}k ({detail.metrics.peSpeed}x)
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500">15m CE: </span>
-                  <span className={detail.metrics.ceDelta15mLots <= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
-                    {detail.metrics.ceDelta15mLots >= 0 ? '+' : ''}
-                    {detail.metrics.ceDelta15mLots}k ({detail.metrics.ceSpeed}x)
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500">Covering: </span>
-                  <span className={detail.metrics.shortCovering ? 'text-amber-300 font-bold' : 'text-slate-300'}>
-                    {detail.metrics.shortCovering ? 'YES (Squeeze)' : 'No'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500">Key Wall: </span>
-                  <span className="text-slate-200 font-semibold">
-                    {detail.metrics.keyStrike} · PCR {detail.metrics.pcr.toFixed(2)}
-                  </span>
-                </div>
+                {snapshot.marketMode === 'FUTURES' ? (
+                  <>
+                    <div>
+                      <span className="text-slate-500">Bar Buy: </span>
+                      <span className="text-emerald-400 font-semibold">
+                        +{detail.metrics.peDelta15mLots}k ({detail.metrics.peSpeed}x)
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Bar Sell: </span>
+                      <span className="text-rose-400 font-semibold">
+                        -{detail.metrics.ceDelta15mLots}k ({detail.metrics.ceSpeed}x)
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">VWAP Ref: </span>
+                      <span className="text-slate-200 font-semibold">{detail.metrics.keyStrike}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Buy/Sell: </span>
+                      <span className="text-cyan-300 font-semibold">{detail.metrics.pcr.toFixed(2)}x</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <span className="text-slate-500">15m PE: </span>
+                      <span className={detail.metrics.peDelta15mLots >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                        {detail.metrics.peDelta15mLots >= 0 ? '+' : ''}
+                        {detail.metrics.peDelta15mLots}k ({detail.metrics.peSpeed}x)
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">15m CE: </span>
+                      <span className={detail.metrics.ceDelta15mLots <= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                        {detail.metrics.ceDelta15mLots >= 0 ? '+' : ''}
+                        {detail.metrics.ceDelta15mLots}k ({detail.metrics.ceSpeed}x)
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Covering: </span>
+                      <span className={detail.metrics.shortCovering ? 'text-amber-300 font-bold' : 'text-slate-300'}>
+                        {detail.metrics.shortCovering ? 'YES (Squeeze)' : 'No'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Key Wall: </span>
+                      <span className="text-slate-200 font-semibold">
+                        {detail.metrics.keyStrike} · PCR {detail.metrics.pcr.toFixed(2)}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
 
               <ul className="mt-2 space-y-1 text-[10px] leading-snug text-slate-200">

@@ -205,14 +205,14 @@ export const TrendMeterPanel: React.FC<TrendMeterPanelProps> = ({ snapshot }) =>
         <SemiGauge side={tm.shortTrend} />
       </div>
 
-      {/* Bottom Call Writing/Covering vs Put Writing/Covering Speed Row */}
+      {/* Bottom Call/Put Writing (Options) or Sell/Buy Flow (Futures) Speed Row */}
       <div className="flex items-end justify-between gap-2 pt-0.5">
         <div className="shrink-0">
           <div className="text-[9.5px] font-bold tracking-wider text-rose-400">
-            {tm.callAction}
+            {tm.leftLabel || (snapshot.marketMode === 'FUTURES' ? 'SELL FLOW' : tm.callAction)}
           </div>
           <div
-            title={`15m CE OI change: ${tm.callDeltaLots15m >= 0 ? '+' : ''}${tm.callDeltaLots15m}k lots`}
+            title={tm.leftTooltip || (snapshot.marketMode === 'FUTURES' ? '3-bar sell flow' : `15m CE OI change: ${tm.callDeltaLots15m >= 0 ? '+' : ''}${tm.callDeltaLots15m}k lots`)}
             className="font-mono text-lg font-extrabold leading-tight text-rose-400 tabular-nums"
           >
             {tm.callSpeed.toFixed(1)}x
@@ -237,10 +237,10 @@ export const TrendMeterPanel: React.FC<TrendMeterPanelProps> = ({ snapshot }) =>
 
         <div className="shrink-0 text-right">
           <div className="text-[9.5px] font-bold tracking-wider text-emerald-400">
-            {tm.putAction}
+            {tm.rightLabel || (snapshot.marketMode === 'FUTURES' ? 'BUY FLOW' : tm.putAction)}
           </div>
           <div
-            title={`15m PE OI change: ${tm.putDeltaLots15m >= 0 ? '+' : ''}${tm.putDeltaLots15m}k lots`}
+            title={tm.rightTooltip || (snapshot.marketMode === 'FUTURES' ? '3-bar buy flow' : `15m PE OI change: ${tm.putDeltaLots15m >= 0 ? '+' : ''}${tm.putDeltaLots15m}k lots`)}
             className="font-mono text-lg font-extrabold leading-tight text-emerald-400 tabular-nums"
           >
             {tm.putSpeed.toFixed(1)}x
