@@ -8,7 +8,7 @@ import {
   RefreshCw,
   GripHorizontal,
 } from 'lucide-react';
-import { MarketSnapshot, OrderBaseline, Timeframe } from '../types/market';
+import { CandleSignalDetail, MarketSnapshot, OrderBaseline, Timeframe } from '../types/market';
 
 interface InteractiveChartProps {
   snapshot: MarketSnapshot;
@@ -73,6 +73,14 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const [showKeyLevels, setShowKeyLevels] = useState(true);
   const showKeyLevelsRef = useRef(true);
   showKeyLevelsRef.current = showKeyLevels;
+  const [hoveredSignal, setHoveredSignal] = useState<{
+    detail: CandleSignalDetail;
+    x: number;
+    y: number;
+    containerW: number;
+    containerH: number;
+  } | null>(null);
+  const lastSignalKeyRef = useRef('');
 
   const dragRef = useRef<{
     mode: DragMode;
@@ -168,6 +176,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const startIdx = Math.max(0, total - safeOffset - count);
     const slice = snap.candles.slice(startIdx, endIdx);
     if (!slice.length) {
+      if (lastSignalKeyRef.current) {
+        lastSignalKeyRef.current = '';
+        setHoveredSignal(null);
+      }
+      ctx.font = '500 12px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#64748b';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        snap.feedError ? `Live Feed Offline · ${snap.feedError}` : snap.sourceLabel || 'Waiting for live exchange candles...',
+        width / 2,
+        height / 2
+      );
       ctx.restore();
       return;
     }
@@ -385,7 +406,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     }
 
     const spotY = priceToY(snap.spot);
-    if (spotY >= priceTop && spotY <= priceTop + priceH) {
+    if (snap.spot > 0 && spotY >= priceTop && spotY <= priceTop + priceH) {
       ctx.save();
       ctx.strokeStyle = '#22d3ee';
       ctx.lineWidth = 1.2;
@@ -426,38 +447,98 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.fillText(`${pill.solid ? '━' : '┈'} ${pill.text}`, leftPad + plotW + rightAxisW / 2, py);
     }
 
-    // ALWAYS-VISIBLE live spot pill
-    const isAbove = spotY < priceTop + 13;
-    const isBelow = spotY > priceTop + priceH - 13;
-    const pinnedSpotY = Math.max(priceTop + 13, Math.min(priceTop + priceH - 13, spotY));
-    ctx.fillStyle = isAbove || isBelow ? '#0e7490' : '#0891b2';
-    ctx.beginPath();
-    ctx.roundRect(leftPad + plotW + 2, pinnedSpotY - 13, rightAxisW - 5, 26, 4);
-    ctx.fill();
-    if (isAbove || isBelow) {
-      ctx.strokeStyle = '#22d3ee';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+    // ALWAYS-VISIBLE live spot pill (only when spot > 0)
+    if (snap.spot > 0) {
+      const isAbove = spotY < priceTop + 13;
+      const isBelow = spotY > priceTop + priceH - 13;
+      const pinnedSpotY = Math.max(priceTop + 13, Math.min(priceTop + priceH - 13, spotY));
+      ctx.fillStyle = isAbove || isBelow ? '#0e7490' : '#0891b2';
+      ctx.beginPath();
+      ctx.roundRect(leftPad + plotW + 2, pinnedSpotY - 13, rightAxisW - 5, 26, 4);
+      ctx.fill();
+      if (isAbove || isBelow) {
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ecfeff';
+      ctx.font = '700 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const arrowPrefix = isAbove ? '▲ ' : isBelow ? '▼ ' : '';
+      ctx.fillText(`${arrowPrefix}${snap.spot.toFixed(2)}`, leftPad + plotW + rightAxisW / 2, pinnedSpotY - 5);
+      ctx.font = '500 8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#cffafe';
+      ctx.fillText(countdownRef.current, leftPad + plotW + rightAxisW / 2, pinnedSpotY + 6);
     }
-    ctx.fillStyle = '#ecfeff';
-    ctx.font = '700 9.5px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const arrowPrefix = isAbove ? '▲ ' : isBelow ? '▼ ' : '';
-    ctx.fillText(`${arrowPrefix}${snap.spot.toFixed(2)}`, leftPad + plotW + rightAxisW / 2, pinnedSpotY - 5);
-    ctx.font = '500 8.5px "JetBrains Mono", monospace';
-    ctx.fillStyle = '#cffafe';
-    ctx.fillText(countdownRef.current, leftPad + plotW + rightAxisW / 2, pinnedSpotY + 6);
 
-    // Hovered candle readout
+    // Hovered candle readout + hoverable Signal Reason Popover detection
     let displayCandle = slice[slice.length - 1];
     let hoveredIdx = -1;
+    let foundSignal: {
+      detail: CandleSignalDetail;
+      x: number;
+      y: number;
+      containerW: number;
+      containerH: number;
+    } | null = null;
+
     if (hoverRef.current.active && hoverRef.current.x >= leftPad && hoverRef.current.x <= leftPad + plotW) {
       const idx = Math.floor((hoverRef.current.x - leftPad) / stepX - slotShift);
       if (idx >= 0 && idx < slice.length) {
         displayCandle = slice[idx];
         hoveredIdx = idx;
       }
+
+      // Snap to nearest signal dot/tag within 16px so hovering a signal badge immediately reveals its reason card
+      if (
+        dragRef.current.mode === 'NONE' &&
+        hoverRef.current.y >= priceTop &&
+        hoverRef.current.y <= priceTop + priceH
+      ) {
+        let bestDist = 22;
+        for (let i = 0; i < slice.length; i++) {
+          const sc = slice[i];
+          if (!sc.signalDetail) continue;
+          const sx = idxToX(i);
+          const dx = Math.abs(hoverRef.current.x - sx);
+          if (dx > Math.max(16, stepX * 0.7)) continue;
+          const isBear = sc.signalDetail.direction === 'BEARISH';
+          const anchorY = isBear ? priceToY(sc.high) - 14 : priceToY(sc.low) + 14;
+          const dy = Math.abs(hoverRef.current.y - anchorY);
+          const candleTop = priceToY(sc.high) - 26;
+          const candleBot = priceToY(sc.low) + 28;
+          const overCandleOrBadge = hoverRef.current.y >= candleTop && hoverRef.current.y <= candleBot;
+          if (overCandleOrBadge && (dx + dy * 0.25 < bestDist || i === hoveredIdx)) {
+            bestDist = dx + dy * 0.25;
+            foundSignal = {
+              detail: sc.signalDetail,
+              x: sx,
+              y: anchorY,
+              containerW: width,
+              containerH: height,
+            };
+          }
+        }
+      }
+    }
+
+    if (foundSignal) {
+      ctx.save();
+      ctx.strokeStyle = foundSignal.detail.direction === 'BULLISH' ? '#34d399' : '#fb7185';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(foundSignal.x, foundSignal.y, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const nextSigKey = foundSignal
+      ? `${snap.symbol.symbol}:${foundSignal.detail.timeLabel}:${foundSignal.detail.tag}:${Math.round(foundSignal.x)}`
+      : '';
+    if (nextSigKey !== lastSignalKeyRef.current) {
+      lastSignalKeyRef.current = nextSigKey;
+      setHoveredSignal(foundSignal);
     }
 
     // OHLC HUD
@@ -704,6 +785,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   }, [scheduleDraw]);
 
   useEffect(() => {
+    if (!snapshot.marketOpen && !snapshot.sourceLabel.includes('Sim')) {
+      countdownRef.current = 'EOD';
+      scheduleDraw();
+      return;
+    }
     const tfSeconds =
       timeframe === '1m' ? 60 : timeframe === '3m' ? 180 : timeframe === '5m' ? 300 : timeframe === '15m' ? 900 : 3600;
     const tick = () => {
@@ -714,7 +800,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [timeframe, scheduleDraw]);
+  }, [timeframe, snapshot.marketOpen, snapshot.sourceLabel, scheduleDraw]);
 
   useEffect(() => {
     const obs = new ResizeObserver(() => scheduleDraw());
@@ -1015,10 +1101,93 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         onPointerCancel={handlePointerUp}
         onPointerLeave={() => {
           hoverRef.current.active = false;
+          lastSignalKeyRef.current = '';
+          setHoveredSignal(null);
           if (dragRef.current.mode === 'NONE') scheduleDraw();
         }}
       >
         <canvas ref={canvasRef} className="block h-full w-full" />
+
+        {/* Expanded Hover Signal Breakdown Card */}
+        {hoveredSignal && (() => {
+          const { detail, x, y, containerW, containerH } = hoveredSignal;
+          const isBull = detail.direction === 'BULLISH';
+          const cardW = 304;
+          const placeLeft = x + cardW + 24 > containerW - 90;
+          const leftPx = Math.max(8, placeLeft ? x - cardW - 14 : x + 14);
+          const topPx = Math.max(32, Math.min(containerH - 220, y - 40));
+
+          return (
+            <div
+              style={{ left: `${leftPx}px`, top: `${topPx}px`, width: `${cardW}px` }}
+              className={`pointer-events-none absolute z-30 rounded-lg border p-2.5 shadow-2xl backdrop-blur-md ${
+                isBull
+                  ? 'border-emerald-500/55 bg-[#0b151e]/95 shadow-emerald-950/50'
+                  : 'border-rose-500/55 bg-[#160d14]/95 shadow-rose-950/50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                    isBull
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                  }`}
+                >
+                  {isBull ? '⚡' : '▼'} {detail.tag}
+                </span>
+                <span className="font-mono text-[10px] font-bold text-cyan-300 tabular-nums">
+                  {detail.confidence}% CONFIDENCE
+                </span>
+              </div>
+
+              <div className="mt-1.5 text-[11px] font-bold text-white leading-snug">
+                {detail.title}
+              </div>
+              <div className="font-mono text-[10px] text-slate-400 tabular-nums">
+                Trigger {detail.triggerPrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · {detail.timeLabel} IST
+              </div>
+
+              <div className="mt-2 grid grid-cols-2 gap-1.5 rounded border border-[#1f2d3d] bg-[#080d13]/90 p-1.5 font-mono text-[9.5px] tabular-nums">
+                <div>
+                  <span className="text-slate-500">15m PE: </span>
+                  <span className={detail.metrics.peDelta15mLots >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                    {detail.metrics.peDelta15mLots >= 0 ? '+' : ''}
+                    {detail.metrics.peDelta15mLots}k ({detail.metrics.peSpeed}x)
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">15m CE: </span>
+                  <span className={detail.metrics.ceDelta15mLots <= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                    {detail.metrics.ceDelta15mLots >= 0 ? '+' : ''}
+                    {detail.metrics.ceDelta15mLots}k ({detail.metrics.ceSpeed}x)
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Covering: </span>
+                  <span className={detail.metrics.shortCovering ? 'text-amber-300 font-bold' : 'text-slate-300'}>
+                    {detail.metrics.shortCovering ? 'YES (Squeeze)' : 'No'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Key Wall: </span>
+                  <span className="text-slate-200 font-semibold">
+                    {detail.metrics.keyStrike} · PCR {detail.metrics.pcr.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <ul className="mt-2 space-y-1 text-[10px] leading-snug text-slate-200">
+                {detail.reasons.map((reason, rIdx) => (
+                  <li key={rIdx} className="flex items-start gap-1.5">
+                    <span className={isBull ? 'text-emerald-400' : 'text-rose-400'}>•</span>
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })()}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1b2736] bg-[#0a0f16] px-3 py-1.5 text-[10px] text-slate-400 shrink-0">

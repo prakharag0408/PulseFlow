@@ -79,7 +79,6 @@ export function rankFnoMovers(quotesMap) {
   const toMover = (r, direction) => ({
     symbol: r.symbol,
     changePct: r.changePct,
-    buildup: direction === 'BULLISH' ? 'LB' : 'SB',
     durationMin: 0,
     score: Math.max(10, Math.min(100, Math.round((Math.abs(r.changePct) / maxAbs) * 100))),
     direction,

@@ -1,18 +1,29 @@
 /**
- * Unified Option Chain Normalizer
- * - Computes totalCallOI, totalPutOI, PCR, and Max Pain across ALL strikes in the active expiry
- *   (NOT just the 15 displayed rows).
- * - Computes real Black-Scholes Greeks when the provider omits them (no hardcoded constants).
+ * Unified Option Chain Normalizer (NSE India MCP & DhanHQ v2)
+ * - Computes totalCallOI, totalPutOI, PCR, and Max Pain across ALL strikes in the active expiry.
+ * - Solves real Black-Scholes Implied Volatility & Greeks + per-strike Theta Carry.
+ * - Computes real Trend Meter, Writer Lifecycles, Baselines & Signals via oiAnalytics.
  */
 
-import { calcGreeks, computeMaxPain, estimateDaysToExpiry } from './quant.js';
+import { computeMaxPain, estimateDaysToExpiry } from './quant.js';
+import {
+  analyzeMarketFlow,
+  enrichChainWithGreeksAndTheta,
+  recordRollingBandPoint,
+} from './oiAnalytics.js';
 
-function classifySignal(chgOI, chgPrice) {
-  if (chgOI > 0 && chgPrice < 0) return 'WRITING';
-  if (chgOI > 0 && chgPrice >= 0) return 'LONG BUILD';
-  if (chgOI < 0 && chgPrice >= 0) return 'SHORT COVER';
-  if (chgOI < 0 && chgPrice < 0) return 'UNWIND';
-  return 'NEUTRAL';
+const DEFAULT_LOTS = {
+  NIFTY: 65,
+  SENSEX: 20,
+  BANKNIFTY: 30,
+  FINNIFTY: 60,
+  MIDCPNIFTY: 120,
+};
+
+function resolveLotSize(symbol, givenLot) {
+  const n = Number(givenLot);
+  if (n > 0) return n;
+  return DEFAULT_LOTS[String(symbol || '').toUpperCase()] || 1;
 }
 
 function sliceAroundAtm(fullRows, spot, strikeCount) {
@@ -28,10 +39,26 @@ function sliceAroundAtm(fullRows, spot, strikeCount) {
   });
   const half = Math.floor(strikeCount / 2);
   const start = Math.max(0, atmIdx - half);
-  return fullRows.slice(start, start + strikeCount);
+  const sliced = fullRows.slice(start, start + strikeCount);
+
+  if (sliced.length && !sliced.some((r) => r.isMaxTheta)) {
+    let best = sliced[0];
+    for (const r of sliced) {
+      if ((r.thetaPoolLakhs || 0) > (best.thetaPoolLakhs || 0)) best = r;
+    }
+    if ((best.thetaPoolLakhs || 0) > 0) best.isMaxTheta = true;
+  }
+  return sliced;
 }
 
-export function normalizeNseOptionChain(nseJson, strikeCount = 15) {
+function inferStrikeStep(sortedRows, atmStrike) {
+  if (sortedRows.length < 2) return 50;
+  const idx = sortedRows.findIndex((r) => r.strike === atmStrike);
+  const i = idx >= 0 && idx + 1 < sortedRows.length ? idx : 0;
+  return Math.max(1, Math.abs(sortedRows[i + 1].strike - sortedRows[i].strike) || 50);
+}
+
+export function normalizeNseOptionChain(nseJson, strikeCount = 15, opts = {}) {
   const spot = Number(nseJson?.records?.underlyingValue || 0);
   const expiry = nseJson?.records?.expiryDates?.[0] || '';
   const allRows = Array.isArray(nseJson?.filtered?.data)
@@ -50,7 +77,7 @@ export function normalizeNseOptionChain(nseJson, strikeCount = 15) {
   let atmStrike = Number(sorted[0].strikePrice);
   let minDiff = Infinity;
 
-  const fullNormalized = sorted.map((r) => {
+  const rawRows = sorted.map((r) => {
     const strike = Number(r.strikePrice);
     const diff = Math.abs(strike - spot);
     if (diff < minDiff) {
@@ -67,10 +94,10 @@ export function normalizeNseOptionChain(nseJson, strikeCount = 15) {
     totalCallOI += callOI;
     totalPutOI += putOI;
 
-    const ceIV = Number(ce.impliedVolatility || 0);
-    const peIV = Number(pe.impliedVolatility || 0);
-    const ceG = calcGreeks(spot, strike, dte, (ceIV > 0 ? ceIV : 14) / 100);
-    const peG = calcGreeks(spot, strike, dte, (peIV > 0 ? peIV : 14) / 100);
+    const callLTP = Number(Number(ce.lastPrice || 0).toFixed(2));
+    const putLTP = Number(Number(pe.lastPrice || 0).toFixed(2));
+    const cePriceChg = Number(ce.change || 0);
+    const pePriceChg = Number(pe.change || 0);
 
     return {
       strike,
@@ -79,48 +106,66 @@ export function normalizeNseOptionChain(nseJson, strikeCount = 15) {
       callOI,
       callChgOI,
       callVol: Number(ce.totalTradedVolume || 0),
-      callIV: Number(ceIV.toFixed(1)),
-      callLTP: Number(Number(ce.lastPrice || 0).toFixed(2)),
-      callDelta: ceG.callDelta,
-      callGamma: ceG.gamma,
-      callTheta: ceG.callTheta,
-      callVega: ceG.vega,
-      callSignal: classifySignal(callChgOI, Number(ce.change || 0)),
-      putLTP: Number(Number(pe.lastPrice || 0).toFixed(2)),
-      putIV: Number(peIV.toFixed(1)),
+      callIV: Number(ce.impliedVolatility || 0),
+      callLTP,
+      callOpen: Number((callLTP - cePriceChg).toFixed(2)),
+      callPriceChg: cePriceChg,
+      putLTP,
+      putOpen: Number((putLTP - pePriceChg).toFixed(2)),
+      putPriceChg: pePriceChg,
+      putIV: Number(pe.impliedVolatility || 0),
       putVol: Number(pe.totalTradedVolume || 0),
       putChgOI,
       putOI,
-      putDelta: peG.putDelta,
-      putGamma: peG.gamma,
-      putTheta: peG.putTheta,
-      putVega: peG.vega,
-      putSignal: classifySignal(putChgOI, Number(pe.change || 0)),
       strikePCR: Number((putOI / Math.max(1, callOI)).toFixed(2)),
     };
   });
 
-  // Compute Max Pain on ALL strikes in the expiry chain before slicing for display
+  const fullNormalized = enrichChainWithGreeksAndTheta(rawRows, spot, dte);
   const maxPain = computeMaxPain(fullNormalized);
   fullNormalized.forEach((r) => {
     r.isATM = r.strike === atmStrike;
     r.isMaxPain = r.strike === maxPain;
   });
 
+  const strikeStep = inferStrikeStep(fullNormalized, atmStrike);
+  const bandRows = fullNormalized.filter((r) => Math.abs(r.strike - spot) <= strikeStep * 8.5);
+  const bandCe = bandRows.reduce((s, r) => s + r.callOI, 0);
+  const bandPe = bandRows.reduce((s, r) => s + r.putOI, 0);
+  const symbol = String(opts.symbol || 'NIFTY').toUpperCase();
+  const rollingPoints = recordRollingBandPoint(`nse:${symbol}`, bandCe, bandPe, spot);
+
+  const pcr = Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2));
+  const analytics = analyzeMarketFlow({
+    symbol,
+    spot,
+    prevClose: Number(opts.prevClose || spot),
+    lotSize: resolveLotSize(symbol, opts.lotSize),
+    strikeStep,
+    pcr,
+    totalCallOI,
+    totalPutOI,
+    fullRows: fullNormalized,
+    rollingPoints,
+    spotCandles: opts.spotCandles || [],
+  });
+
   return {
     spot,
+    strikeStep,
     expiry,
     allExpiries: Array.isArray(nseJson?.records?.expiryDates) ? nseJson.records.expiryDates : [],
-    pcr: Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2)),
+    pcr,
     totalCallOI,
     totalPutOI,
     maxPain,
     fullStrikeCount: fullNormalized.length,
     optionChain: sliceAroundAtm(fullNormalized, spot, strikeCount),
+    analytics,
   };
 }
 
-export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15) {
+export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15, opts = {}) {
   const data = dhanJson?.data || dhanJson;
   const spot = Number(data?.last_price || 0);
   const oc = data?.oc || {};
@@ -137,7 +182,7 @@ export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15
   let atmStrike = strikes[0].strike;
   let minDiff = Infinity;
 
-  const fullNormalized = strikes.map(({ strike, node }) => {
+  const rawRows = strikes.map(({ strike, node }) => {
     const diff = Math.abs(strike - spot);
     if (diff < minDiff) {
       minDiff = diff;
@@ -155,10 +200,10 @@ export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15
     totalCallOI += callOI;
     totalPutOI += putOI;
 
-    const ceIV = Number(ce.implied_volatility || 0);
-    const peIV = Number(pe.implied_volatility || 0);
-    const ceFallback = calcGreeks(spot, strike, dte, (ceIV > 0 ? ceIV : 14) / 100);
-    const peFallback = calcGreeks(spot, strike, dte, (peIV > 0 ? peIV : 14) / 100);
+    const callLTP = Number(Number(ce.last_price || 0).toFixed(2));
+    const putLTP = Number(Number(pe.last_price || 0).toFixed(2));
+    const callPrevPx = Number(ce.previous_close_price || callLTP);
+    const putPrevPx = Number(pe.previous_close_price || putLTP);
     const ceG = ce.greeks || {};
     const peG = pe.greeks || {};
 
@@ -169,41 +214,68 @@ export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15
       callOI,
       callChgOI,
       callVol: Number(ce.volume || 0),
-      callIV: Number(ceIV.toFixed(1)),
-      callLTP: Number(Number(ce.last_price || 0).toFixed(2)),
-      callDelta: Number(Number(ceG.delta ?? ceFallback.callDelta).toFixed(2)),
-      callGamma: Number(Number(ceG.gamma ?? ceFallback.gamma).toFixed(5)),
-      callTheta: Number(Number(ceG.theta ?? ceFallback.callTheta).toFixed(2)),
-      callVega: Number(Number(ceG.vega ?? ceFallback.vega).toFixed(2)),
-      callSignal: classifySignal(callChgOI, Number(ce.last_price || 0) - Number(ce.previous_close_price || 0)),
-      putLTP: Number(Number(pe.last_price || 0).toFixed(2)),
-      putIV: Number(peIV.toFixed(1)),
+      callIV: Number(ce.implied_volatility || 0),
+      callLTP,
+      callOpen: callPrevPx,
+      callPriceChg: callLTP - callPrevPx,
+      callDelta: ceG.delta !== undefined ? Number(Number(ceG.delta).toFixed(2)) : undefined,
+      callGamma: ceG.gamma !== undefined ? Number(Number(ceG.gamma).toFixed(5)) : undefined,
+      callTheta: ceG.theta !== undefined ? Number(Number(ceG.theta).toFixed(2)) : undefined,
+      callVega: ceG.vega !== undefined ? Number(Number(ceG.vega).toFixed(2)) : undefined,
+      putLTP,
+      putOpen: putPrevPx,
+      putPriceChg: putLTP - putPrevPx,
+      putIV: Number(pe.implied_volatility || 0),
       putVol: Number(pe.volume || 0),
       putChgOI,
       putOI,
-      putDelta: Number(Number(peG.delta ?? peFallback.putDelta).toFixed(2)),
-      putGamma: Number(Number(peG.gamma ?? peFallback.gamma).toFixed(5)),
-      putTheta: Number(Number(peG.theta ?? peFallback.putTheta).toFixed(2)),
-      putVega: Number(Number(peG.vega ?? peFallback.vega).toFixed(2)),
-      putSignal: classifySignal(putChgOI, Number(pe.last_price || 0) - Number(pe.previous_close_price || 0)),
+      putDelta: peG.delta !== undefined ? Number(Number(peG.delta).toFixed(2)) : undefined,
+      putGamma: peG.gamma !== undefined ? Number(Number(peG.gamma).toFixed(5)) : undefined,
+      putTheta: peG.theta !== undefined ? Number(Number(peG.theta).toFixed(2)) : undefined,
+      putVega: peG.vega !== undefined ? Number(Number(peG.vega).toFixed(2)) : undefined,
       strikePCR: Number((putOI / Math.max(1, callOI)).toFixed(2)),
     };
   });
 
+  const fullNormalized = enrichChainWithGreeksAndTheta(rawRows, spot, dte);
   const maxPain = computeMaxPain(fullNormalized);
   fullNormalized.forEach((r) => {
     r.isATM = r.strike === atmStrike;
     r.isMaxPain = r.strike === maxPain;
   });
 
+  const strikeStep = inferStrikeStep(fullNormalized, atmStrike);
+  const bandRows = fullNormalized.filter((r) => Math.abs(r.strike - spot) <= strikeStep * 8.5);
+  const bandCe = bandRows.reduce((s, r) => s + r.callOI, 0);
+  const bandPe = bandRows.reduce((s, r) => s + r.putOI, 0);
+  const symbol = String(opts.symbol || 'NIFTY').toUpperCase();
+  const rollingPoints = recordRollingBandPoint(`dhan:${symbol}`, bandCe, bandPe, spot);
+
+  const pcr = Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2));
+  const analytics = analyzeMarketFlow({
+    symbol,
+    spot,
+    prevClose: Number(opts.prevClose || spot),
+    lotSize: resolveLotSize(symbol, opts.lotSize),
+    strikeStep,
+    pcr,
+    totalCallOI,
+    totalPutOI,
+    fullRows: fullNormalized,
+    rollingPoints,
+    spotCandles: opts.spotCandles || [],
+  });
+
   return {
     spot,
+    strikeStep,
     expiry,
-    pcr: Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2)),
+    pcr,
     totalCallOI,
     totalPutOI,
     maxPain,
     fullStrikeCount: fullNormalized.length,
     optionChain: sliceAroundAtm(fullNormalized, spot, strikeCount),
+    analytics,
   };
 }

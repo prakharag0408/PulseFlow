@@ -5,6 +5,7 @@ import { useMarketFeed } from './hooks/useMarketFeed';
 import { HeaderBar } from './components/HeaderBar';
 import { MomentumBanner } from './components/MomentumBanner';
 import { InteractiveChart } from './components/InteractiveChart';
+import { TrendMeterPanel } from './components/TrendMeterPanel';
 import { WritersPanel } from './components/WritersPanel';
 import { OptionChainTable } from './components/OptionChainTable';
 import { TradingViewModal } from './components/TradingViewModal';
@@ -34,7 +35,7 @@ export default function App() {
   const [showChain, setShowChain] = useState(true);
   const [bannerCollapsed, setBannerCollapsed] = useState(false);
   const [showPatchNotes, setShowPatchNotes] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.7.0');
+  const [appVersion, setAppVersion] = useState('1.7.1');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update
@@ -75,7 +76,7 @@ export default function App() {
   });
   const [splitPct, setSplitPct] = useState(() => loadNum('pulseflow-split', 66, 28, 78));
   const [chartRowHeight, setChartRowHeight] = useState(() =>
-    loadNum('pulseflow-chart-h', 580, 380, 1200)
+    loadNum('pulseflow-chart-h', 660, 420, 1300)
   );
   const [chainHeight, setChainHeight] = useState(() =>
     loadNum('pulseflow-chain-h', 420, 200, 1000)
@@ -195,17 +196,20 @@ export default function App() {
   );
 
   const writersNode = (
-    <WritersPanel
-      snapshot={snapshot}
-      dragHandleProps={{
-        draggable: true,
-        onDragStart: () => setDockDragging('writers'),
-        onDragEnd: () => {
-          setDockDragging(null);
-          setHoverZone(null);
-        },
-      }}
-    />
+    <div className="flex flex-col gap-2.5 h-full min-h-0">
+      <TrendMeterPanel snapshot={snapshot} />
+      <WritersPanel
+        snapshot={snapshot}
+        dragHandleProps={{
+          draggable: true,
+          onDragStart: () => setDockDragging('writers'),
+          onDragEnd: () => {
+            setDockDragging(null);
+            setHoverZone(null);
+          },
+        }}
+      />
+    </div>
   );
 
   return (
@@ -333,7 +337,7 @@ export default function App() {
             )}
 
             <div
-              className="min-w-0 min-h-0 h-full w-full lg:w-[var(--left-w)]"
+              className={`min-w-0 min-h-[480px] lg:min-h-0 h-full w-full lg:w-[var(--left-w)]`}
               style={{ '--left-w': `${splitPct}%` } as React.CSSProperties}
             >
               {writersOnLeft ? writersNode : chartNode}
@@ -348,7 +352,7 @@ export default function App() {
               <div className="h-20 w-1 rounded-full bg-[#243244] group-hover:bg-emerald-400 transition-colors" />
             </div>
 
-            <div className="min-w-0 min-h-0 h-full flex-1">
+            <div className="min-w-0 min-h-[480px] lg:min-h-0 h-full flex-1">
               {writersOnLeft ? chartNode : writersNode}
             </div>
           </div>

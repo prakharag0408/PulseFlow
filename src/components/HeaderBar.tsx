@@ -270,20 +270,24 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           {/* Live Spot Price */}
           <div className="flex items-baseline gap-2 pl-1">
             <span className="font-mono text-lg sm:text-xl font-bold tracking-tight text-white tabular-nums">
-              {snapshot.spot.toLocaleString('en-IN', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {snapshot.spot > 0
+                ? snapshot.spot.toLocaleString('en-IN', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })
+                : '—'}
             </span>
-            <span
-              className={`font-mono text-xs font-medium tabular-nums ${
-                isPos ? 'text-emerald-400' : 'text-rose-400'
-              }`}
-            >
-              {isPos ? '+' : ''}
-              {snapshot.change.toFixed(2)} ({isPos ? '+' : ''}
-              {snapshot.changePct.toFixed(2)}%)
-            </span>
+            {snapshot.spot > 0 && (
+              <span
+                className={`font-mono text-xs font-medium tabular-nums ${
+                  isPos ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {isPos ? '+' : ''}
+                {snapshot.change.toFixed(2)} ({isPos ? '+' : ''}
+                {snapshot.changePct.toFixed(2)}%)
+              </span>
+            )}
           </div>
         </div>
 
@@ -459,7 +463,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 ? 'Checking...'
                 : updateInfo?.updateAvailable
                   ? `Update v${updateInfo.latestVersion}`
-                  : `v${updateInfo?.currentVersion || '1.7.0'}`}
+                  : `v${updateInfo?.currentVersion || '1.7.1'}`}
           </button>
           <button
             onClick={onOpenPatchNotes}

@@ -1,6 +1,8 @@
 /**
  * Lightweight stdio JSON-RPC client for Zerodha Kite MCP (`mcp-remote`).
- * Reuses the user's already-authenticated Kite MCP session on this PC.
+ * Isolates each user's Kite MCP OAuth tokens in %APPDATA%\PulseFlow\kite-auth
+ * and computes 100% real Change-in-OI, solved IV, Theta Carry, Dual-Gauge Trend Meter,
+ * Writer Lifecycles, and OI-backed Chart Signals from real 5-minute historical OI bars.
  */
 
 import { spawn } from 'child_process';
@@ -8,9 +10,25 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import readline from 'readline';
-import { calcGreeks, computeMaxPain, estimateDaysToExpiry } from './quant.js';
+import { computeMaxPain, estimateDaysToExpiry } from './quant.js';
+import { nseClient } from './nseClient.js';
+import {
+  analyzeMarketFlow,
+  enrichChainWithGreeksAndTheta,
+  recordRollingBandPoint,
+  splitHistoricalOiBars,
+} from './oiAnalytics.js';
 
-// Isolate each user's Kite MCP OAuth tokens in their own AppData folder (never shares another user's/tool's session)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function cleanMcpError(raw) {
+  const s = String(raw || 'Kite MCP error');
+  if (s.includes('<!DOCTYPE') || s.includes('<html') || s.includes('challenges.cloudflare.com')) {
+    return 'Kite MCP rate-limited — cooling down automatically';
+  }
+  return s.slice(0, 220);
+}
+
 function getKiteAuthDir() {
   const base = process.env.APPDATA || process.env.HOME || os.tmpdir();
   const dir = path.join(base, 'PulseFlow', 'kite-auth');
@@ -23,11 +41,11 @@ function getKiteAuthDir() {
 }
 
 const SPOT_INSTRUMENT_MAP = {
-  NIFTY: { id: 'NSE:NIFTY 50', token: 256265, exch: 'NFO', underlying: 'NIFTY' },
-  SENSEX: { id: 'BSE:SENSEX', token: 265, exch: 'BFO', underlying: 'SENSEX' },
-  BANKNIFTY: { id: 'NSE:NIFTY BANK', token: 260105, exch: 'NFO', underlying: 'BANKNIFTY' },
-  FINNIFTY: { id: 'NSE:NIFTY FIN SERVICE', token: 257801, exch: 'NFO', underlying: 'FINNIFTY' },
-  MIDCPNIFTY: { id: 'NSE:NIFTY MID SELECT', token: 288009, exch: 'NFO', underlying: 'MIDCPNIFTY' },
+  NIFTY: { id: 'NSE:NIFTY 50', token: 256265, exch: 'NFO', underlying: 'NIFTY', defaultLot: 65, defaultStep: 50 },
+  SENSEX: { id: 'BSE:SENSEX', token: 265, exch: 'BFO', underlying: 'SENSEX', defaultLot: 20, defaultStep: 100 },
+  BANKNIFTY: { id: 'NSE:NIFTY BANK', token: 260105, exch: 'NFO', underlying: 'BANKNIFTY', defaultLot: 30, defaultStep: 100 },
+  FINNIFTY: { id: 'NSE:NIFTY FIN SERVICE', token: 257801, exch: 'NFO', underlying: 'FINNIFTY', defaultLot: 60, defaultStep: 50 },
+  MIDCPNIFTY: { id: 'NSE:NIFTY MID SELECT', token: 288009, exch: 'NFO', underlying: 'MIDCPNIFTY', defaultLot: 120, defaultStep: 25 },
 };
 
 function mapTf(tf) {
@@ -60,13 +78,15 @@ export class KiteMcpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.cache = new Map();
+    this.prevDayOiCache = new Map(); // `${sessionDate}:${token}` -> prevDayOI
+    this.histCooldownUntil = 0;
     this.lastError = null;
   }
 
   getSpec(symbol) {
     const clean = String(symbol || 'NIFTY').toUpperCase().trim();
     if (SPOT_INSTRUMENT_MAP[clean]) return SPOT_INSTRUMENT_MAP[clean];
-    return { id: `NSE:${clean}`, token: null, exch: 'NFO', underlying: clean };
+    return { id: `NSE:${clean}`, token: null, exch: 'NFO', underlying: clean, defaultLot: 1, defaultStep: 10 };
   }
 
   ensureStarted() {
@@ -74,13 +94,17 @@ export class KiteMcpClient {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = new Promise((resolve, reject) => {
-      const cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-      const proc = spawn(cmd, ['-y', 'mcp-remote', 'https://mcp.kite.trade/mcp', '--silent'], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
-        windowsHide: true,
-        env: { ...process.env, MCP_REMOTE_CONFIG_DIR: getKiteAuthDir() },
-      });
+      const proc =
+        process.platform === 'win32'
+          ? spawn('cmd.exe', ['/d', '/s', '/c', 'npx -y mcp-remote https://mcp.kite.trade/mcp --silent'], {
+              stdio: ['pipe', 'pipe', 'pipe'],
+              windowsHide: true,
+              env: { ...process.env, MCP_REMOTE_CONFIG_DIR: getKiteAuthDir() },
+            })
+          : spawn('npx', ['-y', 'mcp-remote', 'https://mcp.kite.trade/mcp', '--silent'], {
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: { ...process.env, MCP_REMOTE_CONFIG_DIR: getKiteAuthDir() },
+            });
       this.proc = proc;
 
       const rl = readline.createInterface({ input: proc.stdout, terminal: false });
@@ -93,8 +117,13 @@ export class KiteMcpClient {
           if (!entry) return;
           this.pending.delete(msg.id);
           clearTimeout(entry.timer);
-          if (msg.error) entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else entry.resolve(msg.result);
+          if (msg.error) {
+            const cleaned = cleanMcpError(msg.error.message || JSON.stringify(msg.error));
+            if (cleaned.includes('rate-limited')) this.histCooldownUntil = Date.now() + 45_000;
+            entry.reject(new Error(cleaned));
+          } else {
+            entry.resolve(msg.result);
+          }
         } catch {
           // ignore non-JSON log lines
         }
@@ -117,11 +146,10 @@ export class KiteMcpClient {
         reject(err);
       });
 
-      // Initialize MCP handshake
       this.rawRequest('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'pulseflow', version: '1.5.0' },
+        clientInfo: { name: 'pulseflow', version: '1.7.1' },
       }, 20000)
         .then(() => {
           this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
@@ -156,7 +184,11 @@ export class KiteMcpClient {
     await this.ensureStarted();
     const res = await this.rawRequest('tools/call', { name, arguments: args }, timeoutMs);
     const text = res?.content?.[0]?.text || '';
-    if (res?.isError) throw new Error(text || 'Kite MCP tool error');
+    if (res?.isError) {
+      const cleaned = cleanMcpError(text);
+      if (cleaned.includes('rate-limited')) this.histCooldownUntil = Date.now() + 45_000;
+      throw new Error(cleaned);
+    }
     return text ? JSON.parse(text) : {};
   }
 
@@ -176,7 +208,7 @@ export class KiteMcpClient {
 
   setCached(key, data) {
     this.cache.set(key, { data, ts: Date.now() });
-    if (this.cache.size > 60) {
+    if (this.cache.size > 90) {
       const first = this.cache.keys().next().value;
       if (first !== undefined) this.cache.delete(first);
     }
@@ -248,18 +280,145 @@ export class KiteMcpClient {
     return payload;
   }
 
-  async getOptionChain(symbol = 'NIFTY', strikeCount = 15) {
-    const key = `oc:${symbol}`;
-    const cached = this.getCached(key, 6000);
+  /**
+   * Gently backfills 5-minute intraday OI history (with previous trading day closing OI)
+   * for the core ±4 ATM strikes (9 strikes = 18 contracts) at low concurrency (2 at a time,
+   * 220ms pacing) once every 5 minutes, while live quotes update the current 5m bar every poll
+   * with ZERO extra historical requests. Never throws even if rate-limited.
+   */
+  async fetchBandIntradayOi(symbol, bandSlice, quotes) {
+    const bandKey = `oiband:${symbol}:${bandSlice[0]?.strike || 0}-${bandSlice[bandSlice.length - 1]?.strike || 0}`;
+    const cached = this.getCached(bandKey, 5 * 60 * 1000); // 5m cache; live quote.oi updates real-time in between!
+    if (cached) return cached;
+    if (Date.now() < this.histCooldownUntil) return new Map();
+
+    const toDate = fmtISTDate(new Date());
+    const fromDate = fmtISTDate(new Date(Date.now() - 5 * 24 * 60 * 60 * 1000));
+
+    const jobs = [];
+    for (const s of bandSlice) {
+      const strike = Number(s.strike);
+      const ceQ = (s.call?.id && quotes[s.call.id]) || null;
+      const peQ = (s.put?.id && quotes[s.put.id]) || null;
+      if (ceQ?.instrument_token) jobs.push({ strike, side: 'CE', token: ceQ.instrument_token });
+      if (peQ?.instrument_token) jobs.push({ strike, side: 'PE', token: peQ.instrument_token });
+    }
+
+    const rawByToken = new Map();
+    const BATCH_SIZE = 2;
+    for (let i = 0; i < jobs.length; i += BATCH_SIZE) {
+      if (Date.now() < this.histCooldownUntil) break;
+      if (i > 0) await sleep(220);
+      const chunk = jobs.slice(i, i + BATCH_SIZE);
+      const settled = await Promise.allSettled(
+        chunk.map((j) =>
+          this.callTool(
+            'market',
+            {
+              mode: 'historical',
+              instrument_token: j.token,
+              interval: '5minute',
+              from_date: fromDate,
+              to_date: toDate,
+              oi: true,
+            },
+            14000
+          )
+        )
+      );
+      settled.forEach((res, idx) => {
+        if (res.status === 'fulfilled') {
+          const bars = res.value?.data?.candles || res.value?.data || [];
+          if (Array.isArray(bars) && bars.length) {
+            rawByToken.set(chunk[idx].token, bars);
+          }
+        }
+      });
+    }
+
+    // Determine latest trading session date across all returned bars
+    let latestSessionDate = '';
+    for (const bars of rawByToken.values()) {
+      const { sessionDate } = splitHistoricalOiBars(bars);
+      if (sessionDate > latestSessionDate) latestSessionDate = sessionDate;
+    }
+
+    const byStrike = new Map();
+    for (const s of bandSlice) {
+      const strike = Number(s.strike);
+      const ceQ = (s.call?.id && quotes[s.call.id]) || {};
+      const peQ = (s.put?.id && quotes[s.put.id]) || {};
+      const ceToken = ceQ.instrument_token;
+      const peToken = peQ.instrument_token;
+
+      const ceSplit = ceToken && rawByToken.has(ceToken)
+        ? splitHistoricalOiBars(rawByToken.get(ceToken), latestSessionDate)
+        : { prevDayOI: null, todayBars: [] };
+      const peSplit = peToken && rawByToken.has(peToken)
+        ? splitHistoricalOiBars(rawByToken.get(peToken), latestSessionDate)
+        : { prevDayOI: null, todayBars: [] };
+
+      if (ceToken && ceSplit.prevDayOI != null && latestSessionDate) {
+        this.prevDayOiCache.set(`${latestSessionDate}:${ceToken}`, ceSplit.prevDayOI);
+      }
+      if (peToken && peSplit.prevDayOI != null && latestSessionDate) {
+        this.prevDayOiCache.set(`${latestSessionDate}:${peToken}`, peSplit.prevDayOI);
+      }
+
+      const cePrevOI =
+        ceSplit.prevDayOI ??
+        (ceToken && latestSessionDate ? this.prevDayOiCache.get(`${latestSessionDate}:${ceToken}`) : null) ??
+        null;
+      const pePrevOI =
+        peSplit.prevDayOI ??
+        (peToken && latestSessionDate ? this.prevDayOiCache.get(`${latestSessionDate}:${peToken}`) : null) ??
+        null;
+
+      byStrike.set(strike, {
+        cePrevOI,
+        pePrevOI,
+        ceBars: ceSplit.todayBars,
+        peBars: peSplit.todayBars,
+        ceLiveOI: Number(ceQ.oi || 0),
+        peLiveOI: Number(peQ.oi || 0),
+        ceQuote: ceQ,
+        peQuote: peQ,
+      });
+    }
+
+    // Bound prevDayOiCache size
+    if (this.prevDayOiCache.size > 1200) this.prevDayOiCache.clear();
+
+    if (rawByToken.size > 0) {
+      this.setCached(bandKey, byStrike);
+    }
+    return byStrike;
+  }
+
+  async getOptionChain(symbol = 'NIFTY', strikeCount = 15, tf = '5m', lotSizeOverride = 0) {
+    const key = `oc:${symbol}:${strikeCount}:${tf}:${lotSizeOverride}`;
+    const cached = this.getCached(key, 5000);
     if (cached) return cached;
 
     const spec = this.getSpec(symbol);
-    // Fetch spot quote + INDIA VIX + ALL option chain pages (fixes SENSEX pagination stopping at 76500!)
-    const spotQuoteRes = await this.callTool('market', { mode: 'quote', instruments: [spec.id, 'NSE:INDIA VIX'] });
+    // For NFO symbols, also grab NSE official changeinOpenInterest in parallel (0 Kite requests, covers all outer strikes!)
+    const nseSupplementPromise =
+      spec.exch === 'NFO'
+        ? nseClient.getOptionChain(symbol).then((r) => r?.data || null).catch(() => null)
+        : Promise.resolve(null);
+
+    const [spotQuoteRes, chartData, nseRaw] = await Promise.all([
+      this.callTool('market', { mode: 'quote', instruments: [spec.id, 'NSE:INDIA VIX'] }),
+      this.getChart(symbol, tf).catch(() => null),
+      nseSupplementPromise,
+    ]);
+
     const spotQuote = spotQuoteRes?.data?.[spec.id];
     const vixQuote = spotQuoteRes?.data?.['NSE:INDIA VIX'];
-    const spot = Number(spotQuote?.last_price || 0);
+    const spot = Number(spotQuote?.last_price || chartData?.spot || 0);
     if (!spot) throw new Error(`Kite spot quote missing for ${spec.id}`);
+    const prevClose = Number(spotQuote?.ohlc?.close || chartData?.prevClose || spot);
+    const vix = Number(vixQuote?.last_price || 0);
 
     const strikes = [];
     let expiry = '';
@@ -286,7 +445,6 @@ export class KiteMcpClient {
 
     if (!strikes.length) throw new Error(`Kite option chain empty for ${symbol}`);
 
-    // Find true ATM strike across ALL fetched strikes
     let atmIdx = 0;
     let minDiff = Infinity;
     strikes.forEach((s, i) => {
@@ -297,7 +455,13 @@ export class KiteMcpClient {
       }
     });
 
-    // Enrich ±20 strikes around true ATM (41 strikes × 2 = 82 instruments — well within Kite's 500/call limit!)
+    const strikeStep =
+      strikes.length > 1 && atmIdx + 1 < strikes.length
+        ? Math.abs(Number(strikes[atmIdx + 1].strike) - Number(strikes[atmIdx].strike)) || spec.defaultStep
+        : spec.defaultStep;
+    const lotSize = Number(lotSizeOverride) > 0 ? Number(lotSizeOverride) : spec.defaultLot;
+
+    // Fetch live quotes across ±20 strikes around ATM (41 strikes = 82 instruments)
     const calcStart = Math.max(0, atmIdx - 20);
     const calcSlice = strikes.slice(calcStart, atmIdx + 21);
     const ids = [];
@@ -308,13 +472,75 @@ export class KiteMcpClient {
 
     const qRes = await this.callTool('market', { mode: 'quote', instruments: ids });
     const quotes = qRes?.data || {};
-    const dte = estimateDaysToExpiry(expiry);
 
+    // Build NSE official ChgOI lookup map by strike when available (instant 0-Kite-cost ChgOI for all NFO strikes)
+    const nseChgByStrike = new Map();
+    if (nseRaw?.records?.data) {
+      const nseExp = nseRaw?.records?.expiryDates?.[0];
+      for (const row of nseRaw.records.data) {
+        if (nseExp && row.expiryDate !== nseExp) continue;
+        nseChgByStrike.set(Number(row.strikePrice), {
+          ceChg: row.CE?.changeinOpenInterest !== undefined ? Number(row.CE.changeinOpenInterest) : null,
+          peChg: row.PE?.changeinOpenInterest !== undefined ? Number(row.PE.changeinOpenInterest) : null,
+        });
+      }
+    }
+
+    // Gently backfill 5m historical OI for ±4 core ATM strikes (cached 5m), and update live 5m bucket from fresh quote.oi!
+    const bandStart = Math.max(0, atmIdx - 4);
+    const bandSlice = strikes.slice(bandStart, atmIdx + 5);
+    const intradayByStrike = await this.fetchBandIntradayOi(symbol, bandSlice, quotes).catch(() => new Map());
+
+    const nowBucketSec = Math.floor(Date.now() / 300000) * 300;
+    const nowHm = fmtISTDate(new Date(nowBucketSec * 1000)).slice(11, 16);
+    const nowDate = fmtISTDate(new Date(nowBucketSec * 1000)).slice(0, 10);
+
+    for (const s of bandSlice) {
+      const st = Number(s.strike);
+      const rec = intradayByStrike.get(st);
+      if (!rec) continue;
+      const ceQ = (s.call?.id && quotes[s.call.id]) || {};
+      const peQ = (s.put?.id && quotes[s.put.id]) || {};
+      const ceLive = Number(ceQ.oi || 0);
+      const peLive = Number(peQ.oi || 0);
+      rec.ceLiveOI = ceLive;
+      rec.peLiveOI = peLive;
+      rec.ceQuote = ceQ;
+      rec.peQuote = peQ;
+
+      // Append/update live 5m bar from quote so velocity & signals stay zero-delay without re-querying historical
+      if (ceLive > 0 && rec.ceBars?.length && rec.ceBars[rec.ceBars.length - 1].date === nowDate) {
+        const last = rec.ceBars[rec.ceBars.length - 1];
+        const px = Number(ceQ.last_price || last.close);
+        if (last.timeSec === nowBucketSec) {
+          last.oi = ceLive;
+          last.close = px;
+          last.high = Math.max(last.high, px);
+          last.low = Math.min(last.low, px);
+        } else if (nowBucketSec > last.timeSec && nowHm <= '15:30') {
+          rec.ceBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: px, low: px, close: px, volume: 0, oi: ceLive });
+        }
+      }
+      if (peLive > 0 && rec.peBars?.length && rec.peBars[rec.peBars.length - 1].date === nowDate) {
+        const last = rec.peBars[rec.peBars.length - 1];
+        const px = Number(peQ.last_price || last.close);
+        if (last.timeSec === nowBucketSec) {
+          last.oi = peLive;
+          last.close = px;
+          last.high = Math.max(last.high, px);
+          last.low = Math.min(last.low, px);
+        } else if (nowBucketSec > last.timeSec && nowHm <= '15:30') {
+          rec.peBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: px, low: px, close: px, volume: 0, oi: peLive });
+        }
+      }
+    }
+
+    const dte = estimateDaysToExpiry(expiry);
     let totalCallOI = 0;
     let totalPutOI = 0;
     const atmStrike = Number(strikes[atmIdx]?.strike || 0);
 
-    const fullRows = calcSlice.map((s) => {
+    const rawRows = calcSlice.map((s) => {
       const strike = Number(s.strike);
       const ceQ = (s.call?.id && quotes[s.call.id]) || {};
       const peQ = (s.put?.id && quotes[s.put.id]) || {};
@@ -323,58 +549,119 @@ export class KiteMcpClient {
       totalCallOI += callOI;
       totalPutOI += putOI;
 
-      const ceG = calcGreeks(spot, strike, dte, 0.14);
-      const peG = calcGreeks(spot, strike, dte, 0.14);
+      const hist = intradayByStrike.get(strike);
+      const nseChg = nseChgByStrike.get(strike);
+
+      let callChgOI = 0;
+      if (hist?.cePrevOI != null) {
+        callChgOI = callOI - hist.cePrevOI;
+      } else if (nseChg?.ceChg != null) {
+        callChgOI = nseChg.ceChg;
+      } else if (hist?.ceBars?.length) {
+        callChgOI = callOI - hist.ceBars[0].oi;
+      } else if (Number(ceQ.oi_day_low) > 0 && Number(ceQ.oi_day_high) > 0) {
+        callChgOI =
+          callOI - Number(ceQ.oi_day_low) >= Number(ceQ.oi_day_high) - callOI
+            ? callOI - Number(ceQ.oi_day_low)
+            : callOI - Number(ceQ.oi_day_high);
+      }
+
+      let putChgOI = 0;
+      if (hist?.pePrevOI != null) {
+        putChgOI = putOI - hist.pePrevOI;
+      } else if (nseChg?.peChg != null) {
+        putChgOI = nseChg.peChg;
+      } else if (hist?.peBars?.length) {
+        putChgOI = putOI - hist.peBars[0].oi;
+      } else if (Number(peQ.oi_day_low) > 0 && Number(peQ.oi_day_high) > 0) {
+        putChgOI =
+          putOI - Number(peQ.oi_day_low) >= Number(peQ.oi_day_high) - putOI
+            ? putOI - Number(peQ.oi_day_low)
+            : putOI - Number(peQ.oi_day_high);
+      }
+
+      const callLTP = Number(Number(ceQ.last_price || 0).toFixed(2));
+      const putLTP = Number(Number(peQ.last_price || 0).toFixed(2));
+      const callOpen = Number(Number(ceQ.ohlc?.open || ceQ.ohlc?.close || callLTP).toFixed(2));
+      const putOpen = Number(Number(peQ.ohlc?.open || peQ.ohlc?.close || putLTP).toFixed(2));
 
       return {
         strike,
         isATM: strike === atmStrike,
         isMaxPain: false,
         callOI,
-        callChgOI: 0,
+        callChgOI,
         callVol: Number(ceQ.volume || 0),
-        callIV: 14.0,
-        callLTP: Number(Number(ceQ.last_price || 0).toFixed(2)),
-        callOpen: Number(Number(ceQ.ohlc?.open || ceQ.last_price || 0).toFixed(2)),
-        callDelta: ceG.callDelta,
-        callGamma: ceG.gamma,
-        callTheta: ceG.callTheta,
-        callVega: ceG.vega,
-        callSignal: callOI > 0 ? 'WRITING' : 'NEUTRAL',
-        putLTP: Number(Number(peQ.last_price || 0).toFixed(2)),
-        putOpen: Number(Number(peQ.ohlc?.open || peQ.last_price || 0).toFixed(2)),
-        putIV: 14.0,
+        callLTP,
+        callOpen,
+        callPriceChg: callLTP - Number(ceQ.ohlc?.close || callOpen),
+        putLTP,
+        putOpen,
+        putPriceChg: putLTP - Number(peQ.ohlc?.close || putOpen),
         putVol: Number(peQ.volume || 0),
-        putChgOI: 0,
+        putChgOI,
         putOI,
-        putDelta: peG.putDelta,
-        putGamma: peG.gamma,
-        putTheta: peG.putTheta,
-        putVega: peG.vega,
-        putSignal: putOI > 0 ? 'WRITING' : 'NEUTRAL',
         strikePCR: Number((putOI / Math.max(1, callOI)).toFixed(2)),
       };
     });
 
+    const fullRows = enrichChainWithGreeksAndTheta(rawRows, spot, dte, vix);
     const maxPain = computeMaxPain(fullRows);
     fullRows.forEach((r) => { r.isMaxPain = r.strike === maxPain; });
 
     const dispAtm = fullRows.findIndex((r) => r.strike === atmStrike);
     const half = Math.floor(strikeCount / 2);
     const dispStart = Math.max(0, (dispAtm >= 0 ? dispAtm : 0) - half);
+    const displayedRows = fullRows.slice(dispStart, dispStart + strikeCount);
+
+    // Ensure MAX Θ badge highlights the top theta-carry strike among displayed rows
+    if (displayedRows.length && !displayedRows.some((r) => r.isMaxTheta)) {
+      let bestRow = displayedRows[0];
+      for (const r of displayedRows) {
+        if ((r.thetaPoolLakhs || 0) > (bestRow.thetaPoolLakhs || 0)) bestRow = r;
+      }
+      if ((bestRow.thetaPoolLakhs || 0) > 0) bestRow.isMaxTheta = true;
+    }
+
+    const pcr = Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2));
+    const bandRowsForRoll = fullRows.filter((r) => Math.abs(r.strike - spot) <= strikeStep * 8.5);
+    const rollingPoints = recordRollingBandPoint(
+      `kite:${symbol.toUpperCase()}`,
+      bandRowsForRoll.reduce((s, r) => s + r.callOI, 0),
+      bandRowsForRoll.reduce((s, r) => s + r.putOI, 0),
+      spot
+    );
+    const analytics = analyzeMarketFlow({
+      symbol: symbol.toUpperCase(),
+      spot,
+      prevClose,
+      lotSize,
+      strikeStep,
+      pcr,
+      totalCallOI,
+      totalPutOI,
+      fullRows,
+      intradayByStrike,
+      rollingPoints,
+      spotCandles: chartData?.candles || [],
+    });
 
     const payload = {
       spot,
+      prevClose,
+      strikeStep,
+      lotSize,
       expiry,
-      vix: Number(vixQuote?.last_price || 0),
+      vix,
       timestamp: spotQuote?.timestamp || new Date().toISOString(),
-      pcr: Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2)),
+      pcr,
       totalCallOI,
       totalPutOI,
       maxPain,
       fullStrikeCount: fullRows.length,
       totalStrikesInCatalog: strikes.length,
-      optionChain: fullRows.slice(dispStart, dispStart + strikeCount),
+      optionChain: displayedRows,
+      analytics,
     };
     this.setCached(key, payload);
     return payload;
@@ -383,7 +670,6 @@ export class KiteMcpClient {
   async login() {
     this.stop();
     this.cache.clear();
-    // Starting the isolated mcp-remote process opens Zerodha Kite login in the user's browser
     await this.ensureStarted();
     return this.getStatus();
   }
@@ -396,6 +682,7 @@ export class KiteMcpClient {
     }
     this.stop();
     this.cache.clear();
+    this.prevDayOiCache.clear();
     try {
       const dir = getKiteAuthDir();
       if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });

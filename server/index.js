@@ -257,8 +257,10 @@ export function createBridgeApp(port = 8787) {
   app.get('/api/kite/option-chain', async (req, res) => {
     const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
     if (!isValidSymbol(symbol)) return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    const tf = String(req.query.tf || '5m');
+    const lotSize = Number(req.query.lotSize || 0);
     try {
-      const normalized = await kiteMcpClient.getOptionChain(symbol, 15);
+      const normalized = await kiteMcpClient.getOptionChain(symbol, 15, tf, lotSize);
       res.json({ ok: true, source: 'kite-mcp', symbol, normalized });
     } catch (err) {
       res.status(502).json({
@@ -389,9 +391,17 @@ export function createBridgeApp(port = 8787) {
     if (!isValidSymbol(symbol)) {
       return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
     }
+    const tf = String(req.query.tf || '5m');
+    const lotSize = Number(req.query.lotSize || 0);
+    const cachedChart = chartCache.get(`${symbol}:${tf}`)?.payload;
     try {
       const result = await nseClient.getOptionChain(symbol);
-      const normalized = normalizeNseOptionChain(result.data, 15);
+      const normalized = normalizeNseOptionChain(result.data, 15, {
+        symbol,
+        lotSize,
+        prevClose: cachedChart?.prevClose,
+        spotCandles: cachedChart?.candles,
+      });
       res.json({ ok: Boolean(normalized), source: 'nse-india-mcp', symbol, cached: result.cached, normalized });
     } catch (err) {
       res.status(502).json({
@@ -427,9 +437,17 @@ export function createBridgeApp(port = 8787) {
       return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
     }
     const expiry = req.query.expiry ? String(req.query.expiry) : undefined;
+    const tf = String(req.query.tf || '5m');
+    const lotSize = Number(req.query.lotSize || 0);
+    const cachedChart = chartCache.get(`${symbol}:${tf}`)?.payload;
     try {
       const data = await dhanClient.getOptionChain(symbol, expiry);
-      const normalized = normalizeDhanOptionChain(data.raw, data.expiry, 15);
+      const normalized = normalizeDhanOptionChain(data.raw, data.expiry, 15, {
+        symbol,
+        lotSize,
+        prevClose: cachedChart?.prevClose,
+        spotCandles: cachedChart?.candles,
+      });
       res.json({ ok: Boolean(normalized), source: 'dhan-data-api', symbol, expiry: data.expiry, normalized });
     } catch (err) {
       res.status(502).json({

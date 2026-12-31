@@ -246,19 +246,72 @@ export function generateSnapshot(symbol: SymbolInfo, sourceLabel = 'NSE India MC
       deltaMultiple,
     };
 
-    // Place clean, meaningful signal tags & dots matching screenshot + user request
+    // Place clean, meaningful signal tags & dots matching screenshot + user request (for Replay Sim mode only)
     if (i === 18) {
       candle.signalTag = 'FLIP BEAR';
       candle.exitDot = true;
+      candle.signalDetail = {
+        tag: 'FLIP BEAR',
+        direction: 'BEARISH',
+        title: 'FLIP BEAR · Call Writing Breakdown (Replay Sim)',
+        confidence: 82,
+        triggerPrice: close,
+        timeLabel: candle.label,
+        reasons: [
+          'Call writers added +38.4k lots in 15m (2.1x normal speed)',
+          'Price broke below prior support bar & session VWAP',
+          `Overhead Call resistance anchored at ${atm + step}`,
+        ],
+        metrics: { peDelta15mLots: -6.2, ceDelta15mLots: 38.4, peSpeed: 0.4, ceSpeed: 2.1, shortCovering: true, keyStrike: atm + step, pcr: 0.78 },
+      };
     } else if (i === 23) {
       candle.signalTag = 'S-A';
       candle.exitDot = true;
+      candle.signalDetail = {
+        tag: 'S-A',
+        direction: 'BEARISH',
+        title: 'S-A · Supply Absorption Near CE Wall (Replay Sim)',
+        confidence: 74,
+        triggerPrice: close,
+        timeLabel: candle.label,
+        reasons: [
+          'Upper wick rejected into heavy Call writer supply (+24.1k lots)',
+          'Net 15m OI delta remained negative despite bounce attempt',
+        ],
+        metrics: { peDelta15mLots: 4.1, ceDelta15mLots: 24.1, peSpeed: 0.3, ceSpeed: 1.5, shortCovering: false, keyStrike: atm + step, pcr: 0.81 },
+      };
     } else if (i === 32) {
       candle.signalTag = 'FADE';
       candle.buyDot = true;
+      candle.signalDetail = {
+        tag: 'FADE',
+        direction: 'BULLISH',
+        title: 'FADE · Downside Sweep Defended by Put Writers (Replay Sim)',
+        confidence: 71,
+        triggerPrice: close,
+        timeLabel: candle.label,
+        reasons: [
+          'Downside sweep rejected with bullish demand wick at PE support',
+          'Put writers began absorbing supply (+19.8k PE lots)',
+        ],
+        metrics: { peDelta15mLots: 19.8, ceDelta15mLots: 5.2, peSpeed: 1.2, ceSpeed: 0.4, shortCovering: false, keyStrike: atm - step, pcr: 0.96 },
+      };
     } else if (i === 40) {
       candle.buyDot = true;
       candle.signalTag = 'BUY';
+      candle.signalDetail = {
+        tag: 'BUY',
+        direction: 'BULLISH',
+        title: 'BUY · Put Writing + Call Short-Covering Breakout (Replay Sim)',
+        confidence: 86,
+        triggerPrice: close,
+        timeLabel: candle.label,
+        reasons: [
+          'Put writers surged +44.5k lots (2.6x speed) while ITM Call writers covered (-18.2k lots)',
+          'Bullish breakout candle reclaimed VWAP & prior swing high',
+        ],
+        metrics: { peDelta15mLots: 44.5, ceDelta15mLots: -18.2, peSpeed: 2.6, ceSpeed: 1.4, shortCovering: true, keyStrike: atm, pcr: 1.18 },
+      };
     } else if (i === 45 && close < open) {
       candle.exitDot = true;
     }
@@ -326,6 +379,9 @@ export function generateSnapshot(symbol: SymbolInfo, sourceLabel = 'NSE India MC
       putVega: greeks.vega,
       putSignal,
       strikePCR: Number((putOI / Math.max(1, callOI)).toFixed(2)),
+      totalThetaPts: Number((Math.abs(greeks.callTheta) + Math.abs(greeks.putTheta)).toFixed(2)),
+      thetaPoolLakhs: Number(((Math.abs(greeks.callTheta) * callOI + Math.abs(greeks.putTheta) * putOI) / 100000).toFixed(2)),
+      isMaxTheta: strike === atm,
     });
   }
 
@@ -595,6 +651,17 @@ export function generateSnapshot(symbol: SymbolInfo, sourceLabel = 'NSE India MC
     normalBandPct: 1.59,
     normalLotsApprox: 87.6,
     biasScore,
+    trendMeter: {
+      mainTrend: { label: 'NEUTRAL', score: 0.08, score5mAgo: -0.04, deltaLabel: '▲ RISE' },
+      shortTrend: { label: 'BULLISH', score: 0.24, score5mAgo: 0.12, deltaLabel: '▲ RISE' },
+      callAction: 'CALL WRITING',
+      callSpeed: 0.9,
+      callDeltaLots15m: 14.2,
+      putAction: 'PUT WRITING',
+      putSpeed: 1.3,
+      putDeltaLots15m: 22.8,
+      netSpeedScore: 0.22,
+    },
     maxPain: {
       current: maxPainStrike,
       previous: maxPainStrike + step,
@@ -659,6 +726,32 @@ export function tickSnapshot(prev: MarketSnapshot): MarketSnapshot {
   const biasScore = Math.max(-0.92, Math.min(0.92, Number(rawBias.toFixed(2))));
   const { regime, subtitle } = classifyRegime(biasScore);
   const speedMultiple = Number((0.4 + Math.abs(biasScore) * 1.8 + Math.random() * 0.25).toFixed(1));
+  const toLbl = (s: number) =>
+    s >= 0.48 ? ('STRONG BULLISH' as const) : s >= 0.18 ? ('BULLISH' as const) : s <= -0.48 ? ('STRONG BEARISH' as const) : s <= -0.18 ? ('BEARISH' as const) : ('NEUTRAL' as const);
+  const prevMain = prev.trendMeter?.mainTrend.score ?? 0;
+  const prevShort = prev.trendMeter?.shortTrend.score ?? 0;
+  const nextShort = Math.max(-0.95, Math.min(0.95, Number((biasScore * 1.15).toFixed(2))));
+  const trendMeter = {
+    mainTrend: {
+      label: toLbl(biasScore),
+      score: biasScore,
+      score5mAgo: prevMain,
+      deltaLabel: biasScore >= prevMain ? ('▲ RISE' as const) : ('▼ WEAK' as const),
+    },
+    shortTrend: {
+      label: toLbl(nextShort),
+      score: nextShort,
+      score5mAgo: prevShort,
+      deltaLabel: nextShort >= prevShort ? ('▲ RISE' as const) : ('▼ RISE' as const),
+    },
+    callAction: biasScore > 0.35 ? ('CALL COVERING' as const) : ('CALL WRITING' as const),
+    callSpeed: Number(Math.max(0.2, speedMultiple * (biasScore < 0 ? 1.25 : 0.75)).toFixed(1)),
+    callDeltaLots15m: Number((biasScore > 0.35 ? -18.4 : 16.2).toFixed(1)),
+    putAction: biasScore < -0.35 ? ('PUT COVERING' as const) : ('PUT WRITING' as const),
+    putSpeed: Number(Math.max(0.2, speedMultiple * (biasScore >= 0 ? 1.25 : 0.75)).toFixed(1)),
+    putDeltaLots15m: Number((biasScore < -0.35 ? -15.1 : 24.6).toFixed(1)),
+    netSpeedScore: biasScore,
+  };
 
   // Occasionally flip one baseline between GIVEN (solid) and EXECUTING (dotted)
   const baselines = prev.baselines.map((b, idx) => {
@@ -689,6 +782,7 @@ export function tickSnapshot(prev: MarketSnapshot): MarketSnapshot {
     regimeSubtitle: subtitle,
     speedMultiple,
     biasScore,
+    trendMeter,
     candles,
     baselines,
     callWriters: prev.callWriters.map(updateWriter),

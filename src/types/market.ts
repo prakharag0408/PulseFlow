@@ -3,6 +3,8 @@ export type DataSourceMode = 'kite' | 'nse-mcp' | 'dhan' | 'sim';
 export type Timeframe = '1m' | '3m' | '5m' | '15m' | '1h';
 
 export type MomentumRegime =
+  | 'CALL WRITERS TRAPPED'
+  | 'PUT WRITERS TRAPPED'
   | 'STRONG BULLISH'
   | 'MILD BULLISH'
   | 'BALANCED'
@@ -13,7 +15,15 @@ export type BuildupCode = 'LB' | 'SB' | 'SC' | 'LU' | 'SA' | 'ABS';
 
 export type WriterSide = 'CE' | 'PE';
 
-export type WriterStatus = 'TRAPPED' | 'AUR LIKH RAHA' | 'KAM KAR RAHA' | 'NIKAL GAYA';
+export type WriterStatus =
+  | 'TRAPPED · STILL WRITING'
+  | 'TRAPPED'
+  | 'STILL WRITING'
+  | 'EXITING'
+  | 'EXITED'
+  | 'AUR LIKH RAHA'
+  | 'KAM KAR RAHA'
+  | 'NIKAL GAYA';
 
 export type OrderState = 'GIVEN' | 'EXECUTING';
 
@@ -29,6 +39,25 @@ export interface SymbolInfo {
   expiryLabel: string;
   volatility: number;
   dhanScripId?: number;
+}
+
+export interface CandleSignalDetail {
+  tag: 'FLIP BEAR' | 'FLIP BULL' | 'FADE' | 'S-A' | 'BUY' | 'EXIT';
+  direction: 'BULLISH' | 'BEARISH';
+  title: string;
+  confidence: number;
+  triggerPrice: number;
+  timeLabel: string;
+  reasons: string[];
+  metrics: {
+    peDelta15mLots: number;
+    ceDelta15mLots: number;
+    peSpeed: number;
+    ceSpeed: number;
+    shortCovering: boolean;
+    keyStrike: number;
+    pcr: number;
+  };
 }
 
 export interface CandlePoint {
@@ -50,6 +79,7 @@ export interface CandlePoint {
   signalTag?: 'FLIP BEAR' | 'FLIP BULL' | 'FADE' | 'S-A' | 'BUY' | 'EXIT';
   buyDot?: boolean;
   exitDot?: boolean;
+  signalDetail?: CandleSignalDetail;
 }
 
 export interface OrderBaseline {
@@ -68,9 +98,11 @@ export interface WriterCard {
   id: string;
   strike: number;
   side: WriterSide;
-  moneyness: string; // e.g. "ITM 2", "ATM", "OTM 1", "ITM 2 -> ab OTM"
+  moneyness: string; // e.g. "ITM 2", "ATM", "OTM 1", "ITM 2 → now OTM"
   status: WriterStatus;
-  unwindPct?: number; // e.g. 16% gaya
+  unwindPct?: number;
+  exitedAt?: string;
+  addedToday?: boolean;
   initialLots: number; // in thousands e.g. 25.9
   remainingLots: number; // in thousands e.g. 24.3
   entryPrice: number;
@@ -111,12 +143,19 @@ export interface OptionStrikeRow {
   putVega: number;
   putSignal: 'WRITING' | 'SHORT COVER' | 'LONG BUILD' | 'UNWIND' | 'NEUTRAL';
   strikePCR: number;
+  // Strike Theta Carry fields
+  callExtrinsic?: number;
+  putExtrinsic?: number;
+  totalExtrinsic?: number;
+  totalThetaPts?: number;
+  thetaPoolLakhs?: number;
+  isMaxTheta?: boolean;
 }
 
 export interface StockMover {
   symbol: string;
   changePct: number;
-  buildup: BuildupCode;
+  buildup?: BuildupCode;
   durationMin: number;
   score: number; // 0-100
   direction: 'BULLISH' | 'BEARISH';
@@ -132,6 +171,25 @@ export interface MaxPainInfo {
   downPct: number;
 }
 
+export interface TrendGaugeSide {
+  label: 'STRONG BULLISH' | 'BULLISH' | 'NEUTRAL' | 'BEARISH' | 'STRONG BEARISH';
+  score: number; // -1 .. +1
+  score5mAgo: number; // -1 .. +1
+  deltaLabel: '▲ RISE' | '▲ WEAK' | '▼ RISE' | '▼ WEAK' | 'NEUTRAL';
+}
+
+export interface TrendMeterData {
+  mainTrend: TrendGaugeSide;
+  shortTrend: TrendGaugeSide;
+  callAction: 'CALL WRITING' | 'CALL COVERING';
+  callSpeed: number;
+  callDeltaLots15m: number;
+  putAction: 'PUT WRITING' | 'PUT COVERING';
+  putSpeed: number;
+  putDeltaLots15m: number;
+  netSpeedScore: number; // -1 (bearish) .. +1 (bullish)
+}
+
 export interface MarketSnapshot {
   symbol: SymbolInfo;
   spot: number;
@@ -140,10 +198,11 @@ export interface MarketSnapshot {
   changePct: number;
   regime: MomentumRegime;
   regimeSubtitle: string;
-  speedMultiple: number; // e.g. 0.7 or 1.4
-  normalBandPct: number; // e.g. 1.59
-  normalLotsApprox: number; // e.g. 87.6k
+  speedMultiple: number;
+  normalBandPct: number;
+  normalLotsApprox: number;
   biasScore: number; // -1 (bearish) to +1 (bullish)
+  trendMeter?: TrendMeterData;
   maxPain: MaxPainInfo;
   pcr: number;
   totalCallOI: number;
@@ -166,6 +225,7 @@ export interface MarketSnapshot {
   lastUpdated: string;
   sourceLabel: string;
   isLiveFeed: boolean;
+  feedError?: string;
 }
 
 export interface EventLogEntry {

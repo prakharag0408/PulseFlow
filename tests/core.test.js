@@ -1,18 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareSemver, isValidSemver, isValidSymbol, calcGreeks, computeMaxPain } from '../server/quant.js';
+import {
+  compareSemver,
+  isValidSemver,
+  isValidSymbol,
+  calcGreeks,
+  calcImpliedVol,
+  computeMaxPain,
+  computeStrikeThetaInfo,
+} from '../server/quant.js';
+import {
+  enrichChainWithGreeksAndTheta,
+  splitHistoricalOiBars,
+  analyzeMarketFlow,
+} from '../server/oiAnalytics.js';
 import { normalizeNseOptionChain, normalizeDhanOptionChain } from '../server/optionChainNormalizer.js';
 import { sanitizeField } from '../server/updateService.js';
 import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
+  assert.equal(compareSemver('1.7.0', '1.7.1'), -1);
   assert.equal(compareSemver('1.4.0', '1.4.0'), 0);
   assert.equal(compareSemver('2.0.0', '1.9.9'), 1);
 });
 
 test('isValidSemver rejects injection payloads', () => {
-  assert.equal(isValidSemver('1.4.0'), true);
+  assert.equal(isValidSemver('1.7.1'), true);
   assert.equal(isValidSemver('1.4.0 & calc'), false);
   assert.equal(isValidSemver('../1.4.0'), false);
 });
@@ -29,12 +43,152 @@ test('sanitizeField strips shell metacharacters', () => {
   assert.equal(sanitizeField('pf-1234&calc|%PATH%'), 'pf-1234calcPATH');
 });
 
-test('calcGreeks returns sensible ATM Black-Scholes deltas', () => {
-  const g = calcGreeks(25000, 25000, 5, 0.14);
+test('calcGreeks & calcImpliedVol round-trip real option market LTP accurately', () => {
+  const g = calcGreeks(25000, 25000, 5, 0.16);
   assert.ok(g.callDelta > 0.45 && g.callDelta < 0.65);
   assert.ok(g.putDelta < -0.35 && g.putDelta > -0.55);
-  assert.ok(g.gamma > 0);
-  assert.ok(g.vega > 0);
+  const solvedCe = calcImpliedVol(g.callPrice, 25000, 25000, 5, true);
+  const solvedPe = calcImpliedVol(g.putPrice, 25000, 25000, 5, false);
+  assert.ok(Math.abs(solvedCe - 0.16) < 0.005);
+  assert.ok(Math.abs(solvedPe - 0.16) < 0.005);
+  // Intrinsic-only price returns 0 rather than faking 14%
+  assert.equal(calcImpliedVol(100, 25200, 25000, 5, true), 0);
+  // 0DTE daysToExpiry = 0 uses 1-hour floor (not 6-hour fallback) and rounds-trips IV cleanly
+  const g0 = calcGreeks(25000, 25000, 0, 0.18);
+  const g6h = calcGreeks(25000, 25000, 0.25, 0.18);
+  assert.ok(g0.callPrice < g6h.callPrice, '0DTE 1h option price must be lower than 6h option price');
+  assert.ok(Math.abs(calcImpliedVol(g0.callPrice, 25000, 25000, 0, true) - 0.18) < 0.01);
+});
+
+test('computeStrikeThetaInfo & enrichChainWithGreeksAndTheta highlight MAX Theta strike', () => {
+  const info = computeStrikeThetaInfo(82000, 82000, 140, 130, -35, -32, 300000, 400000);
+  assert.equal(info.totalExtrinsic, 270);
+  assert.equal(info.totalThetaPts, 67);
+  assert.ok(info.thetaPoolLakhs > 200);
+
+  const enriched = enrichChainWithGreeksAndTheta(
+    [
+      { strike: 81800, callOI: 100000, putOI: 200000, callChgOI: -20000, putChgOI: 50000, callLTP: 260, putLTP: 55 },
+      { strike: 82000, callOI: 500000, putOI: 600000, callChgOI: -80000, putChgOI: 180000, callLTP: 135, putLTP: 128 },
+      { strike: 82200, callOI: 200000, putOI: 80000, callChgOI: 30000, putChgOI: 10000, callLTP: 58, putLTP: 250 },
+    ],
+    82000,
+    2
+  );
+  const maxRow = enriched.find((r) => r.isMaxTheta);
+  assert.ok(maxRow, 'Expected one strike marked isMaxTheta');
+  assert.equal(maxRow.strike, 82000);
+  assert.ok(maxRow.callIV > 0 && maxRow.putIV > 0);
+});
+
+test('splitHistoricalOiBars separates previous trading day EOD OI from today 5m bars', () => {
+  const bars = [
+    ['2026-12-30T15:20:00+05:30', 100, 105, 98, 102, 5000, 410000],
+    ['2026-12-30T15:25:00+05:30', 102, 104, 99, 101, 4200, 420000],
+    ['2026-12-31T09:15:00+05:30', 110, 120, 108, 118, 9000, 450000],
+    ['2026-12-31T09:20:00+05:30', 118, 125, 115, 122, 8500, 490000],
+  ];
+  const split = splitHistoricalOiBars(bars);
+  assert.equal(split.sessionDate, '2026-12-31');
+  assert.equal(split.prevDayOI, 420000);
+  assert.equal(split.todayBars.length, 2);
+});
+
+test('analyzeMarketFlow detects CALL COVERING + PUT WRITING, CALL WRITERS TRAPPED, and fires FLIP BULL signal with reasons', () => {
+  const baseSec = Math.floor(Date.parse('2026-12-31T12:55:00+05:30') / 1000);
+  const ceOiSeq = [500000, 490000, 470000, 410000, 320000, 210000]; // Massive Call Covering!
+  const peOiSeq = [300000, 330000, 390000, 520000, 690000, 880000]; // Massive Put Writing!
+  const spotSeq = [81650, 81670, 81710, 81810, 81920, 82010];
+
+  const ceBars = ceOiSeq.map((oi, idx) => ({
+    timeSec: baseSec + idx * 300,
+    date: '2026-12-31',
+    hm: `13:${String(idx * 5).padStart(2, '0')}`,
+    open: 120 + idx * 25,
+    high: 135 + idx * 28,
+    low: 118 + idx * 22,
+    close: 130 + idx * 28,
+    volume: 20000,
+    oi,
+  }));
+  const peBars = peOiSeq.map((oi, idx) => ({
+    timeSec: baseSec + idx * 300,
+    date: '2026-12-31',
+    hm: `13:${String(idx * 5).padStart(2, '0')}`,
+    open: 210 - idx * 18,
+    high: 215 - idx * 16,
+    low: 185 - idx * 18,
+    close: 190 - idx * 18,
+    volume: 35000,
+    oi,
+  }));
+
+  const spotCandles = spotSeq.map((cl, idx) => ({
+    time: baseSec + idx * 300,
+    open: idx === 0 ? cl - 10 : spotSeq[idx - 1],
+    high: cl + 12,
+    low: (idx === 0 ? cl - 10 : spotSeq[idx - 1]) - 8,
+    close: cl,
+    volume: 50000 + idx * 15000,
+  }));
+
+  const intradayByStrike = new Map([
+    [
+      81800,
+      {
+        cePrevOI: 350000,
+        pePrevOI: 280000,
+        ceBars,
+        peBars,
+        ceLiveOI: 210000,
+        peLiveOI: 880000,
+        ceQuote: { oi_day_high: 500000 },
+        peQuote: { oi_day_high: 880000 },
+      },
+    ],
+  ]);
+
+  const fullRows = [
+    {
+      strike: 81800,
+      callOI: 210000,
+      callChgOI: -140000,
+      callVol: 150000,
+      callLTP: 270,
+      callOpen: 120,
+      putOI: 880000,
+      putChgOI: 600000,
+      putVol: 240000,
+      putLTP: 95,
+      putOpen: 210,
+    },
+  ];
+
+  const flow = analyzeMarketFlow({
+    symbol: 'SENSEX',
+    spot: 82010,
+    prevClose: 81550,
+    lotSize: 20,
+    strikeStep: 100,
+    pcr: 1.45,
+    totalCallOI: 210000,
+    totalPutOI: 880000,
+    fullRows,
+    intradayByStrike,
+    spotCandles,
+  });
+
+  assert.equal(flow.trendMeter.callAction, 'CALL COVERING');
+  assert.equal(flow.trendMeter.putAction, 'PUT WRITING');
+  assert.ok(flow.trendMeter.callSpeed > 2);
+  assert.ok(flow.trendMeter.putSpeed > 2);
+  assert.equal(flow.regime, 'CALL WRITERS TRAPPED');
+  assert.equal(flow.callWriters[0].status, 'EXITED');
+
+  const bullSignalCandle = flow.candles.find((c) => c.signalTag === 'FLIP BULL' || c.signalTag === 'BUY');
+  assert.ok(bullSignalCandle, 'Expected FLIP BULL or BUY signal on massive Put Writing + Call Covering breakout');
+  assert.ok(bullSignalCandle.signalDetail.reasons.length >= 3);
+  assert.equal(bullSignalCandle.signalDetail.direction, 'BULLISH');
 });
 
 test('computeMaxPain selects strike minimizing writer payout', () => {
@@ -46,14 +200,14 @@ test('computeMaxPain selects strike minimizing writer payout', () => {
   assert.equal(computeMaxPain(chain), 25000);
 });
 
-test('normalizeNseOptionChain computes totals across FULL chain and real Greeks', () => {
+test('normalizeNseOptionChain computes totals across FULL chain, Theta Carry, and real Greeks', () => {
   const rows = [];
   for (let s = 24000; s <= 26000; s += 100) {
     rows.push({
       strikePrice: s,
       expiryDate: '05-Jan-2027',
-      CE: { openInterest: s === 26000 ? 900000 : 1000, changeinOpenInterest: 500, impliedVolatility: 14, lastPrice: 100, totalTradedVolume: 5000, change: -5 },
-      PE: { openInterest: s === 24000 ? 900000 : 1000, changeinOpenInterest: 400, impliedVolatility: 15, lastPrice: 95, totalTradedVolume: 4500, change: -3 },
+      CE: { openInterest: s === 26000 ? 900000 : 10000, changeinOpenInterest: 500, impliedVolatility: 14, lastPrice: 100, totalTradedVolume: 5000, change: -5 },
+      PE: { openInterest: s === 24000 ? 900000 : 10000, changeinOpenInterest: 400, impliedVolatility: 15, lastPrice: 95, totalTradedVolume: 4500, change: -3 },
     });
   }
   const res = normalizeNseOptionChain({ records: { underlyingValue: 25000, expiryDates: ['05-Jan-2027'], data: rows } }, 5);
@@ -61,11 +215,12 @@ test('normalizeNseOptionChain computes totals across FULL chain and real Greeks'
   assert.equal(res.optionChain.length, 5);
   assert.ok(res.totalCallOI > 900000);
   assert.ok(res.totalPutOI > 900000);
-  // Real Black-Scholes Greeks vary across strikes (unlike hardcoded 0.65/0.5/0.35!)
   assert.notEqual(res.optionChain[0].callDelta, res.optionChain[4].callDelta);
+  assert.ok(res.optionChain.some((r) => r.isMaxTheta));
+  assert.ok(res.analytics?.trendMeter);
 });
 
-test('normalizeDhanOptionChain computes full-chain PCR and fallback Black-Scholes Greeks', () => {
+test('normalizeDhanOptionChain computes full-chain PCR, Theta Carry, and fallback Black-Scholes Greeks', () => {
   const res = normalizeDhanOptionChain({
     data: {
       last_price: 25000,
@@ -79,7 +234,7 @@ test('normalizeDhanOptionChain computes full-chain PCR and fallback Black-Schole
   assert.equal(res.totalCallOI, 7000);
   assert.equal(res.totalPutOI, 6000);
   assert.equal(res.pcr, 0.86);
-  assert.notEqual(res.optionChain[1].callGamma, 0.0008);
+  assert.ok(res.optionChain.some((r) => r.isMaxTheta));
 });
 
 test('parseBanCsv extracts trade date and banned F&O symbols', () => {

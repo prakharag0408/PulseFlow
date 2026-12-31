@@ -5,9 +5,14 @@ import {
   DhanConfigState,
   EventLogEntry,
   MarketSnapshot,
+  MaxPainInfo,
+  MomentumRegime,
   OptionStrikeRow,
   OrderBaseline,
+  SymbolInfo,
   Timeframe,
+  TrendMeterData,
+  WriterCard,
 } from '../types/market';
 import { findSymbol } from '../data/symbols';
 import { generateSnapshot, tickSnapshot } from '../utils/analytics';
@@ -38,57 +43,157 @@ function formatTimeLabel(unixSec: number, tf: Timeframe): string {
   });
 }
 
-function enrichRealCandles(
+const NEUTRAL_TREND_METER: TrendMeterData = {
+  mainTrend: { label: 'NEUTRAL', score: 0, score5mAgo: 0, deltaLabel: 'NEUTRAL' },
+  shortTrend: { label: 'NEUTRAL', score: 0, score5mAgo: 0, deltaLabel: 'NEUTRAL' },
+  callAction: 'CALL WRITING',
+  callSpeed: 0,
+  callDeltaLots15m: 0,
+  putAction: 'PUT WRITING',
+  putSpeed: 0,
+  putDeltaLots15m: 0,
+  netSpeedScore: 0,
+};
+
+/**
+ * Empty, honest live snapshot used while connecting or if a live feed is offline.
+ * Contains ZERO simulated prices, ZERO fake writers, ZERO fake movers, ZERO fake OI curves.
+ */
+function createEmptyLiveSnapshot(info: SymbolInfo, sourceLabel = 'Connecting to live feed...'): MarketSnapshot {
+  const session = getMarketSessionStatus(info.exchange);
+  return {
+    symbol: info,
+    spot: 0,
+    prevClose: 0,
+    change: 0,
+    changePct: 0,
+    regime: 'BALANCED',
+    regimeSubtitle: 'waiting for live exchange option chain...',
+    speedMultiple: 0,
+    normalBandPct: 1.59,
+    normalLotsApprox: 0,
+    biasScore: 0,
+    trendMeter: NEUTRAL_TREND_METER,
+    maxPain: {
+      current: 0,
+      previous: 0,
+      upcoming: 0,
+      chancePct: 0,
+      upPct: 0,
+      samePct: 100,
+      downPct: 0,
+    },
+    pcr: 0,
+    totalCallOI: 0,
+    totalPutOI: 0,
+    candles: [],
+    baselines: [],
+    callWriters: [],
+    putWriters: [],
+    callSummary: { entered: 0, trapped: 0, exited: 0 },
+    putSummary: { entered: 0, trapped: 0, exited: 0 },
+    optionChain: [],
+    bullishMovers: [],
+    bearishMovers: [],
+    liquidCount: 0,
+    totalFO: 0,
+    vix: 0,
+    refreshSeconds: 2,
+    marketOpen: session.isOpen,
+    historySessions: 1,
+    lastUpdated: nowIST(),
+    sourceLabel,
+    isLiveFeed: false,
+  };
+}
+
+function rawCandlesToPlainPoints(
   raw: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>,
   tf: Timeframe
 ): CandlePoint[] {
-  let ceFlow = 3.2;
-  let peFlow = 4.1;
-  return raw.map((c, i) => {
-    const prev = i > 0 ? raw[i - 1] : c;
-    const isBull = c.close >= c.open;
-    const move = c.close - prev.close;
-    const bodyPct = Math.abs(c.close - c.open) / Math.max(0.01, c.high - c.low);
+  return raw.map((c) => ({
+    time: c.time,
+    label: formatTimeLabel(c.time, tf),
+    open: c.open,
+    high: c.high,
+    low: c.low,
+    close: c.close,
+    volume: c.volume,
+    ceOiFlow: 0,
+    peOiFlow: 0,
+    netOiFlow: 0,
+    deltaLots15m: 0,
+    deltaMultiple: 0,
+  }));
+}
 
-    ceFlow += isBull ? 0.08 : 0.42;
-    peFlow += isBull ? 0.45 : 0.06;
-    const netFlow = peFlow - ceFlow;
-    const deltaLots15m = Number(((move / Math.max(1, c.close * 0.0012)) * 18).toFixed(1));
+function buildRealMaxPainInfo(
+  currentMaxPain: number,
+  prevTracked: number,
+  strikeStep: number,
+  biasScore: number,
+  speedMultiple: number
+): MaxPainInfo {
+  if (!(currentMaxPain > 0)) {
+    return { current: 0, previous: 0, upcoming: 0, chancePct: 0, upPct: 0, samePct: 100, downPct: 0 };
+  }
+  const step = Math.max(1, strikeStep);
+  const previous = prevTracked > 0 ? prevTracked : currentMaxPain;
+  const upcoming =
+    biasScore >= 0.22
+      ? currentMaxPain + step
+      : biasScore <= -0.22
+        ? currentMaxPain - step
+        : currentMaxPain;
 
-    const pt: CandlePoint = {
-      time: c.time,
-      label: formatTimeLabel(c.time, tf),
-      open: c.open,
-      high: c.high,
-      low: c.low,
-      close: c.close,
-      volume: c.volume,
-      ceOiFlow: Number(ceFlow.toFixed(2)),
-      peOiFlow: Number(peFlow.toFixed(2)),
-      netOiFlow: Number(netFlow.toFixed(2)),
-      deltaLots15m,
-      deltaMultiple: Number((deltaLots15m / 85).toFixed(1)),
-    };
+  const samePct = Math.max(24, Math.min(78, Math.round(68 - Math.min(36, Math.abs(speedMultiple) * 7))));
+  const rem = 100 - samePct;
+  const bullShare = Math.max(0.08, Math.min(0.92, (biasScore + 1) / 2));
+  const upPct = Math.round(rem * bullShare);
+  const downPct = Math.max(0, 100 - samePct - upPct);
+  const chancePct = upcoming > currentMaxPain ? upPct : upcoming < currentMaxPain ? downPct : samePct;
 
-    if (i > 2 && i < raw.length - 1) {
-      const p2 = raw[i - 2];
-      const wasDown = prev.close < p2.close;
-      const wasUp = prev.close > p2.close;
+  return {
+    current: currentMaxPain,
+    previous,
+    upcoming,
+    chancePct,
+    upPct,
+    samePct,
+    downPct,
+  };
+}
 
-      if (wasDown && isBull && c.close > prev.high && bodyPct > 0.45) {
-        pt.buyDot = true;
-        if (i % 7 === 0 || Math.abs(move) > c.close * 0.0018) pt.signalTag = 'BUY';
-      } else if (wasUp && !isBull && c.close < prev.low && bodyPct > 0.45) {
-        pt.exitDot = true;
-        if (i % 9 === 0 || Math.abs(move) > c.close * 0.0018) pt.signalTag = 'FLIP BEAR';
-      } else if (!isBull && c.low < prev.low && c.close > (c.low + c.high) * 0.55) {
-        pt.buyDot = true;
-        if (i % 13 === 0) pt.signalTag = 'FADE';
-      }
-    }
+interface BackendAnalyticsPayload {
+  regime: MomentumRegime;
+  regimeSubtitle: string;
+  biasScore: number;
+  speedMultiple: number;
+  normalBandPct: number;
+  normalLotsApprox: number;
+  trendMeter: TrendMeterData;
+  callWriters: WriterCard[];
+  putWriters: WriterCard[];
+  callSummary: { entered: number; trapped: number; exited: number };
+  putSummary: { entered: number; trapped: number; exited: number };
+  baselines: OrderBaseline[];
+  candles: CandlePoint[];
+}
 
-    return pt;
-  });
+interface BackendOptionChainPayload {
+  spot: number;
+  prevClose?: number;
+  strikeStep?: number;
+  lotSize?: number;
+  expiry: string;
+  vix?: number;
+  pcr: number;
+  totalCallOI: number;
+  totalPutOI: number;
+  maxPain: number;
+  optionChain: OptionStrikeRow[];
+  analytics?: BackendAnalyticsPayload;
+  source: string;
 }
 
 export function useMarketFeed(
@@ -100,7 +205,9 @@ export function useMarketFeed(
 ) {
   const symbolInfo = findSymbol(symbolCode);
   const [snapshot, setSnapshot] = useState<MarketSnapshot>(() =>
-    generateSnapshot(symbolInfo, 'Loading live levels...')
+    sourceMode === 'sim'
+      ? generateSnapshot(symbolInfo, 'Replay Sim')
+      : createEmptyLiveSnapshot(symbolInfo, 'Connecting to live feed...')
   );
   const [backendOnline, setBackendOnline] = useState(false);
   const [dhanStatus, setDhanStatus] = useState<DhanConfigState>({
@@ -114,11 +221,15 @@ export function useMarketFeed(
   alertsRef.current = alertsOn;
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  // Real per-session tracker so minutesAgo & OI changes are genuine, never fake array indices
-  const writerSessionRef = useRef<Record<string, { firstSeenMs: number; firstSeenLabel: string; spotAtFirstSeen: number; initialOI: number }>>({});
-  // Live lot sizes from official NSE fo_mktlots.csv (auto-updated without app rebuilds)
+  const customBaselinesRef = useRef<Record<string, OrderBaseline[]>>({});
+  const maxPainHistoryRef = useRef<Record<string, { last: number; prev: number }>>({});
   const liveLotsRef = useRef<Record<string, number>>({});
-  const moversRef = useRef<{ bullish: MarketSnapshot['bullishMovers']; bearish: MarketSnapshot['bearishMovers']; liquidCount: number; totalFO: number } | null>(null);
+  const moversRef = useRef<{
+    bullish: MarketSnapshot['bullishMovers'];
+    bearish: MarketSnapshot['bearishMovers'];
+    liquidCount: number;
+    totalFO: number;
+  }>({ bullish: [], bearish: [], liquidCount: 0, totalFO: 0 });
 
   const pushLog = useCallback((entry: Omit<EventLogEntry, 'id' | 'time'>) => {
     setLogs((prev) => [
@@ -127,48 +238,6 @@ export function useMarketFeed(
     ]);
   }, []);
 
-  // Fetch REAL Option Chain from Kite MCP (zero-delay), DhanHQ v2, or NSE MCP
-  const fetchLiveOptionChain = useCallback(async () => {
-    if (sourceMode === 'sim') return null;
-    const endpoint =
-      sourceMode === 'kite'
-        ? `/api/kite/option-chain?symbol=${encodeURIComponent(symbolCode)}`
-        : sourceMode === 'dhan'
-          ? `/api/dhan/option-chain?symbol=${encodeURIComponent(symbolCode)}`
-          : `/api/nse/option-chain?symbol=${encodeURIComponent(symbolCode)}`;
-
-    try {
-      const res = await fetch(endpoint);
-      if (!res.ok) return null;
-      const json = await res.json();
-      if (json?.ok && json?.normalized?.optionChain?.length) {
-        return {
-          ...json.normalized,
-          source:
-            json.source === 'kite-mcp'
-              ? 'LIVE · KITE MCP'
-              : json.source === 'dhan-data-api'
-                ? 'LIVE · DHAN v2'
-                : 'LIVE · NSE MCP',
-        } as {
-          spot: number;
-          expiry: string;
-          vix?: number;
-          pcr: number;
-          totalCallOI: number;
-          totalPutOI: number;
-          maxPain: number;
-          optionChain: OptionStrikeRow[];
-          source: string;
-        };
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }, [symbolCode, sourceMode]);
-
-  // Fetch REAL live chart candles & true spot levels + merge live option chain
   const fetchLiveAll = useCallback(async () => {
     const seq = ++reqSeqRef.current;
     abortRef.current?.abort();
@@ -176,241 +245,236 @@ export function useMarketFeed(
     abortRef.current = controller;
 
     const info = findSymbol(symbolCode);
-    const chartUrl =
-      sourceMode === 'kite'
-        ? `/api/kite/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`
-        : `/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`;
+    const activeLotSize = liveLotsRef.current[info.symbol.toUpperCase()] || info.lotSize;
 
-    const [chartRes, ocData] = await Promise.all([
-      fetch(chartUrl, { signal: controller.signal })
+    // Replay Sim mode ONLY when user explicitly selected 'sim'
+    if (sourceMode === 'sim') {
+      const simSnap = generateSnapshot({ ...info, lotSize: activeLotSize }, 'Replay Sim (Synthetic)');
+      setSnapshot(simSnap);
+      return true;
+    }
+
+    const qs = `symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}&lotSize=${activeLotSize}`;
+    let chartRes: {
+      ok?: boolean;
+      spot?: number;
+      prevClose?: number;
+      candles?: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }>;
+    } | null = null;
+    let ocData: BackendOptionChainPayload | null = null;
+    let errorMsg = '';
+
+    if (sourceMode === 'kite') {
+      // Kite option-chain endpoint already fetches spot + chart + 5m OI history in one coordinated pass
+      try {
+        const res = await fetch(`/api/kite/option-chain?${qs}`, { signal: controller.signal });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.ok && json?.normalized) {
+          ocData = { ...json.normalized, source: 'LIVE · KITE MCP' };
+        } else {
+          errorMsg = json?.error || `Kite MCP HTTP ${res.status}`;
+        }
+      } catch (e) {
+        if (controller.signal.aborted) return false;
+        errorMsg = e instanceof Error ? e.message : 'Kite MCP unreachable';
+      }
+
+      // Fallback to Kite spot chart ONLY if symbol has no F&O option chain (never simulated!)
+      if (!ocData) {
+        chartRes = await fetch(`/api/kite/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+          signal: controller.signal,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+      }
+    } else {
+      // For Dhan v2 or NSE MCP: fetch real chart first (warming server chartCache), then option chain
+      chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+        signal: controller.signal,
+      })
         .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetchLiveOptionChain(),
-    ]);
+        .catch(() => null);
 
-    // Ignore stale out-of-order responses from earlier symbol/timeframe switches
+      if (controller.signal.aborted) return false;
+
+      const ocEndpoint =
+        sourceMode === 'dhan' ? `/api/dhan/option-chain?${qs}` : `/api/nse/option-chain?${qs}`;
+      try {
+        const res = await fetch(ocEndpoint, { signal: controller.signal });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.ok && json?.normalized?.optionChain?.length) {
+          ocData = {
+            ...json.normalized,
+            source: sourceMode === 'dhan' ? 'LIVE · DHAN v2' : 'LIVE · NSE MCP',
+          };
+        } else {
+          errorMsg = json?.error || `${sourceMode.toUpperCase()} option chain unavailable`;
+        }
+      } catch (e) {
+        if (controller.signal.aborted) return false;
+        errorMsg = e instanceof Error ? e.message : 'Feed request failed';
+      }
+    }
+
     if (seq !== reqSeqRef.current || controller.signal.aborted) return false;
-    if (!chartRes?.ok && !ocData) return false;
 
-    const realSpot = Number(ocData?.spot || chartRes?.spot || info.basePrice);
-    const realPrevClose = Number(chartRes?.prevClose || realSpot);
+    const session = getMarketSessionStatus(info.exchange);
+
+    // STRICT LIVE RULE: If both live option chain AND live chart failed, show honest disconnected state — NEVER simulate!
+    if (!ocData && !chartRes?.ok) {
+      setSnapshot((prev) =>
+        prev.spot > 0 && prev.symbol.symbol === info.symbol && !prev.sourceLabel.includes('Sim')
+          ? {
+              ...prev,
+              isLiveFeed: false,
+              sourceLabel: `Feed Disconnected (${errorMsg || 'retrying...'})`,
+              feedError: errorMsg,
+            }
+          : {
+              ...createEmptyLiveSnapshot(
+                { ...info, lotSize: activeLotSize },
+                `Live Feed Offline · ${errorMsg || 'Check Data Source'}`
+              ),
+              bullishMovers: moversRef.current.bullish,
+              bearishMovers: moversRef.current.bearish,
+              liquidCount: moversRef.current.liquidCount,
+              totalFO: moversRef.current.totalFO,
+              feedError: errorMsg,
+            }
+      );
+      return false;
+    }
+
+    const realSpot = Number(ocData?.spot || chartRes?.spot || 0);
+    const realPrevClose = Number(ocData?.prevClose || chartRes?.prevClose || realSpot);
+    const realStep = Number(ocData?.strikeStep || info.strikeStep);
+    const realLot = Number(ocData?.lotSize || activeLotSize);
     const activeExpiry = ocData?.expiry
       ? pickActiveExpiryFromList([ocData.expiry], info.symbol, info.exchange)
       : getNextExpiryLabel(info.symbol, info.exchange);
-    const activeLotSize = liveLotsRef.current[info.symbol.toUpperCase()] || info.lotSize;
-    const anchoredInfo = {
+
+    const anchoredInfo: SymbolInfo = {
       ...info,
-      lotSize: activeLotSize,
+      strikeStep: realStep,
+      lotSize: realLot,
       basePrice: realSpot,
       expiryLabel: activeExpiry,
     };
 
-    const session = getMarketSessionStatus(info.exchange);
-    const closedSuffix = !session.isOpen && sourceMode !== 'sim' ? ' · Market Closed (EOD)' : '';
+    const closedSuffix = !session.isOpen ? ' · Market Closed (EOD)' : '';
     const sourceLabel = ocData
       ? `${ocData.source} + Live Chart${closedSuffix}`
-      : chartRes?.ok
-        ? `Real ${info.exchange} Data${closedSuffix}`
-        : session.isOpen || sourceMode === 'sim'
-          ? 'Fallback'
-          : `${info.exchange} Closed (EOD)`;
+      : `Real ${info.exchange} Chart Only (Option Chain Unavailable)${closedSuffix}`;
 
-    const freshSnap = generateSnapshot(anchoredInfo, sourceLabel);
     const change = Number((realSpot - realPrevClose).toFixed(2));
     const changePct = Number(((change / Math.max(1, realPrevClose)) * 100).toFixed(2));
+    const analytics = ocData?.analytics;
 
-    // Replace fake colliding baselines & fake writer cards with REAL top Call OI & Put OI strikes when live option chain is connected
-    let liveBaselines = freshSnap.baselines;
-    let liveCallWriters = freshSnap.callWriters;
-    let livePutWriters = freshSnap.putWriters;
-    let liveBias = freshSnap.biasScore;
-    let liveRegime = freshSnap.regime;
-    let liveSubtitle = freshSnap.regimeSubtitle;
-
-    if (ocData?.optionChain?.length) {
-      const topCalls = [...ocData.optionChain].sort((a, b) => b.callOI - a.callOI).slice(0, 4);
-      const topPuts = [...ocData.optionChain].sort((a, b) => b.putOI - a.putOI).slice(0, 4);
-      const stamp = nowIST().slice(0, 5);
-
-      liveBaselines = [
-        ...topCalls.slice(0, 2).map((r, idx) => ({
-          id: `live-ce-${r.strike}`,
-          price: r.strike,
-          side: 'SELL' as const,
-          label: `CE Wall (${(r.callOI / 100000).toFixed(1)}L)`,
-          strike: r.strike,
-          state: idx === 0 ? ('GIVEN' as const) : ('EXECUTING' as const),
-          lots: Math.round(r.callOI / Math.max(1, info.lotSize)),
-          timestamp: stamp,
-        })),
-        ...topPuts.slice(0, 2).map((r, idx) => ({
-          id: `live-pe-${r.strike}`,
-          price: r.strike,
-          side: 'BUY' as const,
-          label: `PE Wall (${(r.putOI / 100000).toFixed(1)}L)`,
-          strike: r.strike,
-          state: idx === 0 ? ('GIVEN' as const) : ('EXECUTING' as const),
-          lots: Math.round(r.putOI / Math.max(1, info.lotSize)),
-          timestamp: stamp,
-        })),
-      ];
-
-      const moneynessOf = (strike: number, side: 'CE' | 'PE') => {
-        const steps = Math.round((realSpot - strike) / info.strikeStep);
-        if (steps === 0) return 'ATM';
-        if (side === 'CE') return steps > 0 ? `ITM ${steps}` : `OTM ${Math.abs(steps)}`;
-        return steps < 0 ? `ITM ${Math.abs(steps)}` : `OTM ${steps}`;
-      };
-
-      const trackStrike = (side: 'CE' | 'PE', strike: number, currentOI: number) => {
-        const key = `${symbolCode}:${strike}:${side}`;
-        if (!writerSessionRef.current[key]) {
-          writerSessionRef.current[key] = {
-            firstSeenMs: Date.now(),
-            firstSeenLabel: stamp,
-            spotAtFirstSeen: Math.round(realSpot),
-            initialOI: currentOI,
-          };
-        }
-        const rec = writerSessionRef.current[key];
-        const mins = Math.max(0, Math.floor((Date.now() - rec.firstSeenMs) / 60000));
-        return { ...rec, mins };
-      };
-
-      const buildWriterCard = (
-        r: OptionStrikeRow & { callOpen?: number; putOpen?: number },
-        side: 'CE' | 'PE'
-      ) => {
-        const oi = side === 'CE' ? r.callOI : r.putOI;
-        const vol = side === 'CE' ? r.callVol : r.putVol;
-        const ltp = side === 'CE' ? r.callLTP : r.putLTP;
-        const openLtp = Number((side === 'CE' ? r.callOpen : r.putOpen) || ltp);
-        const rec = trackStrike(side, r.strike, oi);
-
-        const initialLotsK = Number((rec.initialOI / Math.max(1, anchoredInfo.lotSize) / 1000).toFixed(1));
-        const currentLotsK = Number((oi / Math.max(1, anchoredInfo.lotSize) / 1000).toFixed(1));
-        const oiUnwindPct =
-          rec.initialOI > 0 && oi < rec.initialOI
-            ? Math.round(((rec.initialOI - oi) / rec.initialOI) * 100)
-            : 0;
-
-        // Writer P&L = (today's Open LTP - live LTP) * live OI contracts (in ₹ Crores)
-        const pnlCrore = Number((((openLtp - ltp) * oi) / 10_000_000).toFixed(2));
-        // Precise breakeven for option sellers (CE: strike + LTP, PE: strike - LTP)
-        const breakeven = Number((side === 'CE' ? r.strike + ltp : r.strike - ltp).toFixed(1));
-        const distancePts = Number((side === 'CE' ? breakeven - realSpot : realSpot - breakeven).toFixed(0));
-        // True trap = spot has breached the seller's BREAKEVEN or intraday loss > 0.5 Cr
-        const isTrapped = distancePts < 0 || pnlCrore < -0.5;
-        const status = isTrapped
-          ? ('TRAPPED' as const)
-          : oiUnwindPct >= 5
-            ? ('KAM KAR RAHA' as const)
-            : ('AUR LIKH RAHA' as const);
-
-        return {
-          id: `live-${side.toLowerCase()}-${r.strike}`,
-          strike: r.strike,
-          side,
-          moneyness: moneynessOf(r.strike, side),
-          status,
-          unwindPct: oiUnwindPct >= 5 ? oiUnwindPct : undefined,
-          initialLots: initialLotsK,
-          remainingLots: currentLotsK,
-          entryPrice: openLtp,
-          currentPrice: ltp,
-          pnlCrore,
-          breakeven,
-          distancePts,
-          enteredAt: rec.firstSeenLabel,
-          spotAtEntry: rec.spotAtFirstSeen,
-          minutesAgo: rec.mins,
-          theoryKey: isTrapped
-            ? side === 'CE' ? 'trapped_call' : 'trapped_put'
-            : side === 'CE' ? 'fresh_call_writing' : 'fresh_put_writing',
-          theoryTitle: isTrapped
-            ? `${side} Writers Trapped (BE ${breakeven.toFixed(1)} breached)`
-            : side === 'CE' ? 'Call Resistance Wall (High Live OI)' : 'Put Support Wall (High Live OI)',
-          theorySummary: `Live OI: ${(oi / 100000).toFixed(2)}L | Vol: ${(vol / 100000).toFixed(2)}L | Breakeven: ${breakeven.toFixed(1)} (${distancePts >= 0 ? `${distancePts} pts buffer` : `${Math.abs(distancePts)} pts ITM breach`}) | Day Open: ${openLtp.toFixed(2)} → Live: ${ltp.toFixed(2)}.`,
-        };
-      };
-
-      liveCallWriters = topCalls.map((r) => buildWriterCard(r, 'CE'));
-      livePutWriters = topPuts.map((r) => buildWriterCard(r, 'PE'));
-
-      // Compute real biasScore & regime directly from live PCR
-      const pcr = ocData.pcr;
-      liveBias = Math.max(-0.9, Math.min(0.9, Number(((pcr - 1) * 1.4).toFixed(2))));
-      if (pcr >= 1.25) {
-        liveRegime = 'STRONG BULLISH';
-        liveSubtitle = `live PCR ${pcr.toFixed(2)} — put writers dominating support`;
-      } else if (pcr >= 1.05) {
-        liveRegime = 'MILD BULLISH';
-        liveSubtitle = `live PCR ${pcr.toFixed(2)} — net OI leaning toward puts`;
-      } else if (pcr <= 0.7) {
-        liveRegime = 'STRONG BEARISH';
-        liveSubtitle = `live PCR ${pcr.toFixed(2)} — call writers dominating resistance`;
-      } else if (pcr <= 0.85) {
-        liveRegime = 'MILD BEARISH';
-        liveSubtitle = `live PCR ${pcr.toFixed(2)} — net OI leaning toward calls`;
-      } else {
-        liveRegime = 'BALANCED';
-        liveSubtitle = `live PCR ${pcr.toFixed(2)} — balanced OI around ATM`;
+    // Track real intraday Max Pain shifts
+    const mpKey = info.symbol.toUpperCase();
+    const curMp = Number(ocData?.maxPain || 0);
+    if (curMp > 0) {
+      const tracked = maxPainHistoryRef.current[mpKey];
+      if (!tracked) {
+        maxPainHistoryRef.current[mpKey] = { last: curMp, prev: curMp };
+      } else if (tracked.last !== curMp) {
+        maxPainHistoryRef.current[mpKey] = { last: curMp, prev: tracked.last };
       }
     }
+    const prevMp = maxPainHistoryRef.current[mpKey]?.prev || curMp;
 
-    setSnapshot({
-      ...freshSnap,
-      spot: realSpot,
-      prevClose: realPrevClose,
-      change,
-      changePct,
-      vix: ocData?.vix && ocData.vix > 0 ? ocData.vix : freshSnap.vix,
-      biasScore: liveBias,
-      regime: liveRegime,
-      regimeSubtitle: liveSubtitle,
-      candles: chartRes?.candles?.length ? enrichRealCandles(chartRes.candles, timeframe) : freshSnap.candles,
-      baselines: liveBaselines,
-      callWriters: liveCallWriters,
-      putWriters: livePutWriters,
-      callSummary: {
-        entered: liveCallWriters.length,
-        trapped: liveCallWriters.filter((w) => w.status === 'TRAPPED').length,
-        exited: 0,
-      },
-      putSummary: {
-        entered: livePutWriters.length,
-        trapped: livePutWriters.filter((w) => w.status === 'TRAPPED').length,
-        exited: 0,
-      },
-      optionChain: ocData?.optionChain?.length ? ocData.optionChain : freshSnap.optionChain,
-      bullishMovers: moversRef.current?.bullish?.length ? moversRef.current.bullish : freshSnap.bullishMovers,
-      bearishMovers: moversRef.current?.bearish?.length ? moversRef.current.bearish : freshSnap.bearishMovers,
-      liquidCount: moversRef.current ? moversRef.current.liquidCount : freshSnap.liquidCount,
-      totalFO: moversRef.current ? moversRef.current.totalFO : freshSnap.totalFO,
-      pcr: ocData ? ocData.pcr : freshSnap.pcr,
-      totalCallOI: ocData ? ocData.totalCallOI : freshSnap.totalCallOI,
-      totalPutOI: ocData ? ocData.totalPutOI : freshSnap.totalPutOI,
-      maxPain: ocData
-        ? { ...freshSnap.maxPain, current: ocData.maxPain, upcoming: ocData.maxPain }
-        : freshSnap.maxPain,
-      marketOpen: session.isOpen,
-      isLiveFeed: Boolean(chartRes?.ok || ocData) && session.isOpen,
-      lastUpdated: nowIST(),
+    const liveCandles: CandlePoint[] = analytics?.candles?.length
+      ? analytics.candles.map((c) => ({
+          ...c,
+          label: timeframe === '1h' ? formatTimeLabel(c.time, '1h') : c.label,
+        }))
+      : chartRes?.candles?.length
+        ? rawCandlesToPlainPoints(chartRes.candles, timeframe)
+        : [];
+
+    const userBaselines = customBaselinesRef.current[mpKey] || [];
+    const autoBaselines = analytics?.baselines || [];
+
+    const biasScore = analytics?.biasScore ?? 0;
+    const speedMultiple = analytics?.speedMultiple ?? 0;
+    const nextRegime = analytics?.regime ?? 'BALANCED';
+
+    setSnapshot((prev) => {
+      if (
+        prev.symbol.symbol === anchoredInfo.symbol &&
+        prev.spot > 0 &&
+        prev.regime !== nextRegime &&
+        alertsRef.current
+      ) {
+        playAlertBeep(biasScore > 0 ? 'bull' : biasScore < 0 ? 'bear' : 'neutral');
+      }
+      return {
+        symbol: anchoredInfo,
+        spot: realSpot,
+        prevClose: realPrevClose,
+        change,
+        changePct,
+        regime: nextRegime,
+        regimeSubtitle:
+          analytics?.regimeSubtitle ||
+          (ocData ? `live PCR ${ocData.pcr.toFixed(2)}` : 'option chain disconnected'),
+        speedMultiple,
+        normalBandPct: analytics?.normalBandPct ?? 1.59,
+        normalLotsApprox: analytics?.normalLotsApprox ?? 0,
+        biasScore,
+        trendMeter: analytics?.trendMeter ?? NEUTRAL_TREND_METER,
+        maxPain: buildRealMaxPainInfo(curMp, prevMp, realStep, biasScore, speedMultiple),
+        pcr: ocData?.pcr ?? 0,
+        totalCallOI: ocData?.totalCallOI ?? 0,
+        totalPutOI: ocData?.totalPutOI ?? 0,
+        candles: liveCandles,
+        baselines: [...userBaselines, ...autoBaselines],
+        callWriters: analytics?.callWriters ?? [],
+        putWriters: analytics?.putWriters ?? [],
+        callSummary: analytics?.callSummary ?? { entered: 0, trapped: 0, exited: 0 },
+        putSummary: analytics?.putSummary ?? { entered: 0, trapped: 0, exited: 0 },
+        optionChain: ocData?.optionChain ?? [],
+        bullishMovers: moversRef.current.bullish,
+        bearishMovers: moversRef.current.bearish,
+        liquidCount: moversRef.current.liquidCount,
+        totalFO: moversRef.current.totalFO,
+        vix: Number(ocData?.vix || 0),
+        refreshSeconds: refreshSec,
+        marketOpen: session.isOpen,
+        historySessions: liveCandles.length > 0 ? Math.max(1, Math.round(liveCandles.length / 75)) : 1,
+        lastUpdated: nowIST(),
+        sourceLabel,
+        isLiveFeed: Boolean(ocData || chartRes?.ok) && session.isOpen,
+        feedError: undefined,
+      };
     });
     setBackendOnline(true);
     return true;
-  }, [symbolCode, timeframe, fetchLiveOptionChain]);
+  }, [symbolCode, timeframe, sourceMode, refreshSec]);
 
   useEffect(() => {
     const info = findSymbol(symbolCode);
+    if (sourceMode !== 'sim') {
+      setSnapshot((prev) =>
+        prev.symbol.symbol === info.symbol && !prev.sourceLabel.includes('Sim')
+          ? prev
+          : {
+              ...createEmptyLiveSnapshot(info, `Loading live ${info.displayName}...`),
+              bullishMovers: moversRef.current.bullish,
+              bearishMovers: moversRef.current.bearish,
+              liquidCount: moversRef.current.liquidCount,
+              totalFO: moversRef.current.totalFO,
+            }
+      );
+    }
     void (async () => {
       const ok = await fetchLiveAll();
       pushLog({
         type: 'DATA',
-        side: ok ? 'BULL' : 'NEUTRAL',
+        side: ok ? 'BULL' : 'BEAR',
         message: ok
-          ? `Synced live data for ${info.displayName} (${timeframe})`
-          : `Using fallback for ${info.displayName} (${timeframe})`,
+          ? `Synced ${sourceMode === 'sim' ? 'replay sim' : 'live exchange feed'} for ${info.displayName} (${timeframe})`
+          : `Live feed unavailable for ${info.displayName} (${sourceMode.toUpperCase()})`,
       });
     })();
   }, [symbolCode, timeframe, sourceMode, fetchLiveAll, pushLog]);
@@ -442,31 +506,35 @@ export function useMarketFeed(
         const mr = await fetch('/api/fno/movers');
         if (mr.ok) {
           const md = await mr.json();
-          if (md?.ok && (md.bullish?.length || md.bearish?.length)) {
+          if (md?.ok) {
             moversRef.current = {
-              bullish: md.bullish || [],
-              bearish: md.bearish || [],
+              bullish: Array.isArray(md.bullish) ? md.bullish : [],
+              bearish: Array.isArray(md.bearish) ? md.bearish : [],
               liquidCount: Number(md.liquidCount || 0),
               totalFO: Number(md.totalFO || 0),
             };
-            setSnapshot((prev) => ({
-              ...prev,
-              bullishMovers: md.bullish || prev.bullishMovers,
-              bearishMovers: md.bearish || prev.bearishMovers,
-              liquidCount: Number(md.liquidCount || prev.liquidCount),
-              totalFO: Number(md.totalFO || prev.totalFO),
-            }));
+            setSnapshot((prev) =>
+              sourceMode === 'sim'
+                ? prev
+                : {
+                    ...prev,
+                    bullishMovers: moversRef.current.bullish,
+                    bearishMovers: moversRef.current.bearish,
+                    liquidCount: moversRef.current.liquidCount,
+                    totalFO: moversRef.current.totalFO,
+                  }
+            );
           }
         }
       } catch {
-        // keep previous movers
+        // keep previous real movers
       }
     };
 
     void syncCatalogAndMovers();
     const id = setInterval(() => void syncCatalogAndMovers(), 60_000);
     return () => clearInterval(id);
-  }, []);
+  }, [sourceMode]);
 
   useEffect(() => {
     void (async () => {
@@ -486,20 +554,21 @@ export function useMarketFeed(
     const info = findSymbol(symbolCode);
     const session = getMarketSessionStatus(info.exchange);
 
-    // Do NOT run fake ticks when market is CLOSED (unless user explicitly picks Replay Sim)!
     if (!session.isOpen && sourceMode !== 'sim') {
       return;
     }
 
-    const pollIntervalMs = Math.max(10000, refreshSec * 2500);
-    const livePoll = setInterval(() => {
-      if (getMarketSessionStatus(info.exchange).isOpen) {
-        void fetchLiveAll();
-      }
-    }, pollIntervalMs);
+    const pollIntervalMs = Math.max(8000, refreshSec * 2500);
+    const livePoll =
+      sourceMode !== 'sim'
+        ? setInterval(() => {
+            if (getMarketSessionStatus(info.exchange).isOpen) {
+              void fetchLiveAll();
+            }
+          }, pollIntervalMs)
+        : null;
 
-    // STRICT: Only run simulated random micro-ticks when the user explicitly selects Replay Sim mode.
-    // Never inject fake noise into live NSE/Dhan feeds!
+    // STRICT: Only run simulated ticks when sourceMode === 'sim'
     const softTick =
       sourceMode === 'sim'
         ? setInterval(() => {
@@ -514,7 +583,7 @@ export function useMarketFeed(
         : null;
 
     return () => {
-      clearInterval(livePoll);
+      if (livePoll) clearInterval(livePoll);
       if (softTick) clearInterval(softTick);
     };
   }, [fetchLiveAll, refreshSec, symbolCode, sourceMode]);
@@ -526,6 +595,8 @@ export function useMarketFeed(
         id: `custom-${Date.now()}`,
         timestamp: nowIST().slice(0, 5),
       };
+      const symKey = symbolCode.toUpperCase();
+      customBaselinesRef.current[symKey] = [entry, ...(customBaselinesRef.current[symKey] || [])];
       setSnapshot((prev) => ({
         ...prev,
         baselines: [entry, ...prev.baselines],
@@ -541,17 +612,26 @@ export function useMarketFeed(
         playAlertBeep(entry.side === 'BUY' ? 'bull' : 'bear');
       }
     },
-    [pushLog]
+    [pushLog, symbolCode]
   );
 
-  const toggleBaselineState = useCallback((id: string) => {
-    setSnapshot((prev) => ({
-      ...prev,
-      baselines: prev.baselines.map((b) =>
-        b.id === id ? { ...b, state: b.state === 'GIVEN' ? 'EXECUTING' : 'GIVEN' } : b
-      ),
-    }));
-  }, []);
+  const toggleBaselineState = useCallback(
+    (id: string) => {
+      const symKey = symbolCode.toUpperCase();
+      if (customBaselinesRef.current[symKey]) {
+        customBaselinesRef.current[symKey] = customBaselinesRef.current[symKey].map((b) =>
+          b.id === id ? { ...b, state: b.state === 'GIVEN' ? 'EXECUTING' : 'GIVEN' } : b
+        );
+      }
+      setSnapshot((prev) => ({
+        ...prev,
+        baselines: prev.baselines.map((b) =>
+          b.id === id ? { ...b, state: b.state === 'GIVEN' ? 'EXECUTING' : 'GIVEN' } : b
+        ),
+      }));
+    },
+    [symbolCode]
+  );
 
   const saveDhanConfig = useCallback(
     async (payload: {

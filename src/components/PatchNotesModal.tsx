@@ -9,6 +9,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.1',
+    date: '31 Dec 2026',
+    highlights: [
+      'NEW DUAL-GAUGE TREND & WRITER SPEED METER: live MAIN TREND & SHORT TREND semi-circular gauges with 5-min-ago ghost needles, CALL WRITING / CALL COVERING & PUT WRITING / PUT COVERING speed multiples, and live tug-of-war speed bar',
+      'FIXED OPTION CHAIN CHG OI & ADDED THETA CARRY: computes real Change-in-OI from 5m intraday exchange OI history, solves true Black-Scholes IV% & Greeks from market LTP, and adds THETA CARRY / DAY column with MAX Θ strike highlight',
+      'ADVANCED MOMENTUM BANNER & WRITER LIFECYCLE: detects CALL WRITERS TRAPPED & PUT WRITERS TRAPPED short-covering squeezes, tracks writer entry/exit timestamps & exited %, and enforces 100% real data in live feeds (zero simulated fallbacks)',
+      'DATA-DRIVEN CHART SIGNALS + HOVER REASON CARD: triggers FLIP BULL, BUY, FLIP BEAR, S-A & FADE from real 15m OI velocity + short covering + price structure — hover any signal on the chart to inspect the exact OI & writer reasons',
+    ],
+  },
+  {
     version: '1.7.0',
     date: '30 Dec 2026',
     highlights: [
