@@ -13,6 +13,11 @@ import os from 'os';
 import path from 'path';
 import readline from 'readline';
 import { BROKER_MCPS, findBrokerMcp, validateMcpConfig } from './brokerMcpRegistry.js';
+import {
+  buildHistoricalArgs,
+  buildOptionChainArgs,
+  extractNearestExpiry,
+} from './brokerOptionAdapter.js';
 
 function getBaseDir() {
   const base = process.env.APPDATA || process.env.HOME || os.tmpdir();
@@ -106,6 +111,8 @@ export class UniversalMcpClient {
     this.tools = [];
     this.lastError = null;
     this.lastAuthUrl = null;
+    this.lastOptionChainTool = null;
+    this.expiryCache = new Map();
     this.loadConfig();
   }
 
@@ -269,6 +276,7 @@ export class UniversalMcpClient {
       hasQuoteTool: isBuiltin ? true : caps.hasQuoteTool,
       hasHistoryTool: isBuiltin ? true : caps.hasHistoryTool,
       hasLoginTool: caps.hasLoginTool,
+      optionChainTool: this.lastOptionChainTool,
       authUrl: this.lastAuthUrl,
       marketDataWarning,
       lastError: this.lastError,
@@ -386,7 +394,7 @@ export class UniversalMcpClient {
         {
           protocolVersion: '2024-11-05',
           capabilities: {},
-          clientInfo: { name: 'pulseflow', version: '1.7.3' },
+          clientInfo: { name: 'pulseflow', version: '1.7.6' },
         },
         180_000 // Allow up to 3 minutes for interactive browser OAuth sign-in
       )
@@ -435,15 +443,18 @@ export class UniversalMcpClient {
     }
   }
 
-  async callTool(name, args, timeoutMs = 16000) {
-    if (!this.ready) {
-      if (this.initPromise) {
-        await this.initPromise;
-      } else {
-        const res = await this.connect(this.activeBrokerId);
-        if (!res.ok || !this.ready) throw new Error(res.error || 'Broker MCP not connected.');
-      }
+  async ensureConnected() {
+    if (this.ready && this.procBrokerId === this.activeBrokerId) return;
+    if (this.initPromise) {
+      await this.initPromise;
+      return;
     }
+    const res = await this.connect(this.activeBrokerId);
+    if (!res.ok || !this.ready) throw new Error(res.error || 'Broker MCP not connected.');
+  }
+
+  async callTool(name, args, timeoutMs = 16000) {
+    await this.ensureConnected();
     const result = await this.rawRequest('tools/call', { name, arguments: args }, timeoutMs);
     const text = result?.content?.[0]?.text || '';
     if (result?.isError) throw new Error(text || `Tool ${name} failed`);
@@ -461,32 +472,78 @@ export class UniversalMcpClient {
     return null;
   }
 
+  async resolveRequiredExpiry(optionTool, payload) {
+    if (payload?.expiry) return String(payload.expiry);
+    const required = Array.isArray(optionTool?.inputSchema?.required) ? optionTool.inputSchema.required : [];
+    const needsExpiry = required.some((k) => /^(expiry|expiry_date|expiryDate|Expiry)$/.test(String(k)));
+    if (!needsExpiry) return '';
+
+    const sym = String(payload?.symbol || payload?.underlying || 'NIFTY').toUpperCase();
+    const cacheKey = `${this.activeBrokerId}:${sym}`;
+    const cached = this.expiryCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 5 * 60_000) return cached.expiry;
+
+    const expTool = this.findToolByPattern([/expir/i, /option.?contract/i]);
+    if (!expTool) return '';
+    try {
+      const expArgs = buildOptionChainArgs(expTool, {
+        brokerId: this.activeBrokerId,
+        symbol: sym,
+        exchange: payload?.exchange || 'NFO',
+      });
+      const expRes = await this.callTool(expTool.name, expArgs, 12000);
+      const nearest = extractNearestExpiry(expRes);
+      if (nearest) this.expiryCache.set(cacheKey, { ts: Date.now(), expiry: nearest });
+      return nearest;
+    } catch {
+      return '';
+    }
+  }
+
   /**
-   * Attempts a schema-aware live quote call on any connected broker MCP.
-   * Supports Kite-like `market` multiplex tool as well as dedicated quote/ltp tools.
+   * Attempts a schema-aware live market call on any connected broker MCP.
+   * Reads `inputSchema.properties` via brokerOptionAdapter so FYERS, Upstox, DhanHQ,
+   * Groww, Quantplay, Flattrade, and Kite-like MCPs receive the exact arguments they expect.
    */
-  async callMarketAction(mode, payload) {
+  async callMarketAction(mode, payload = {}) {
+    await this.ensureConnected();
     const marketTool = this.tools.find((t) => t.name === 'market');
     if (marketTool) {
+      if (mode === 'option_chain') this.lastOptionChainTool = 'market';
       return this.callTool('market', { mode, ...payload });
     }
     if (mode === 'quote') {
-      const t = this.findToolByPattern([/quote/i, /ltp/i, /price/i]);
+      const t = this.findToolByPattern([/quote/i, /ltp/i, /price/i, /ticker/i]);
       if (!t) throw new Error(`${this.getActiveBroker().name} does not expose a quote/price tool.`);
       const props = t.inputSchema?.properties || {};
-      const key = ['instruments', 'symbols', 'tickers', 'symbol'].find((k) => k in props) || 'instruments';
-      const val = key === 'symbol' ? payload.instruments?.[0] : payload.instruments;
+      const key = ['instruments', 'symbols', 'tickers', 'instrument_key', 'symbol'].find((k) => k in props) || 'instruments';
+      const val = key === 'symbol' || key === 'instrument_key' ? payload.instruments?.[0] : payload.instruments;
       return this.callTool(t.name, { [key]: val });
     }
     if (mode === 'historical') {
       const t = this.findToolByPattern([/hist/i, /candle/i, /ohlc/i, /intraday/i]);
       if (!t) throw new Error(`${this.getActiveBroker().name} does not expose a historical candle tool.`);
-      return this.callTool(t.name, payload);
+      const args = buildHistoricalArgs(t, {
+        brokerId: this.activeBrokerId,
+        symbol: payload.symbol || payload.underlying || 'NIFTY',
+        exchange: payload.exchange || 'NSE',
+        tf: payload.tf || '5m',
+      });
+      return this.callTool(t.name, args);
     }
     if (mode === 'option_chain') {
-      const t = this.findToolByPattern([/option.?chain/i, /chain/i]);
+      const t = this.findToolByPattern([/option.?chain/i, /optionchain/i, /chain/i]);
       if (!t) throw new Error(`${this.getActiveBroker().name} does not expose an option chain tool.`);
-      return this.callTool(t.name, payload);
+      this.lastOptionChainTool = t.name;
+      const expiry = await this.resolveRequiredExpiry(t, payload);
+      const args = buildOptionChainArgs(t, {
+        brokerId: this.activeBrokerId,
+        symbol: payload.symbol || payload.underlying || 'NIFTY',
+        exchange: payload.exchange || 'NFO',
+        strikeCount: payload.strikeCount || 15,
+        expiry,
+      });
+      return this.callTool(t.name, args);
     }
     if (mode === 'search') {
       const t = this.findToolByPattern([/search/i, /instrument/i, /find/i]);
@@ -530,6 +587,8 @@ export class UniversalMcpClient {
     this.initPromise = null;
     this.tools = [];
     this.lastAuthUrl = null;
+    this.lastOptionChainTool = null;
+    this.expiryCache.clear();
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
       entry.reject(new Error('Broker MCP connection cancelled'));

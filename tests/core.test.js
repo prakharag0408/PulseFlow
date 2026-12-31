@@ -20,6 +20,13 @@ import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.j
 import { BROKER_MCPS, findBrokerMcp, validateMcpConfig } from '../server/brokerMcpRegistry.js';
 import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { evaluateToolCapabilities, UniversalMcpClient } from '../server/universalMcpClient.js';
+import {
+  buildOptionChainArgs,
+  buildHistoricalArgs,
+  extractNearestExpiry,
+  normalizeAnyBrokerCandles,
+  normalizeAnyBrokerOptionChain,
+} from '../server/brokerOptionAdapter.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -469,4 +476,269 @@ test('fetchMcxOptionChain resolves front-month live MCX futures and builds optio
   assert.ok(atm);
   assert.ok(atm.callIV > 0 && atm.putIV > 0);
   assert.equal(atm.isMaxTheta, true);
+});
+
+test('buildOptionChainArgs & buildHistoricalArgs adapt to FYERS, Upstox, DhanHQ, and Groww schemas', () => {
+  const fyersArgs = buildOptionChainArgs(
+    { name: 'get_option_chain', inputSchema: { properties: { symbol: {}, strikecount: {}, timestamp: {} } } },
+    { brokerId: 'fyers', symbol: 'NIFTY', exchange: 'NFO', strikeCount: 15 }
+  );
+  assert.equal(fyersArgs.symbol, 'NSE:NIFTY50-INDEX');
+  assert.equal(fyersArgs.strikecount, 15);
+  assert.equal(fyersArgs.timestamp, undefined);
+
+  const upstoxArgs = buildOptionChainArgs(
+    { name: 'get_option_chain', inputSchema: { properties: { instrument_key: {}, expiry_date: {} } } },
+    { brokerId: 'upstox', symbol: 'NIFTY', exchange: 'NFO', expiry: '2027-01-07' }
+  );
+  assert.equal(upstoxArgs.instrument_key, 'NSE_INDEX|Nifty 50');
+  assert.equal(upstoxArgs.expiry_date, '2027-01-07');
+
+  const dhanArgs = buildOptionChainArgs(
+    { name: 'option_chain', inputSchema: { properties: { UnderlyingScrip: {}, UnderlyingSeg: {}, Expiry: {} } } },
+    { brokerId: 'dhan-mcp', symbol: 'NIFTY', exchange: 'NFO', expiry: '2027-01-07' }
+  );
+  assert.equal(dhanArgs.UnderlyingScrip, 13);
+  assert.equal(dhanArgs.UnderlyingSeg, 'IDX_I');
+  assert.equal(dhanArgs.Expiry, '2027-01-07');
+
+  const growwArgs = buildOptionChainArgs(
+    { name: 'get_option_chain', inputSchema: { properties: { underlying: {}, exchange: {}, expiry: {} } } },
+    { brokerId: 'groww', symbol: 'SENSEX', exchange: 'BFO', expiry: '2027-01-07' }
+  );
+  assert.equal(growwArgs.underlying, 'SENSEX');
+  assert.equal(growwArgs.exchange, 'BSE');
+  assert.equal(growwArgs.expiry, '2027-01-07');
+
+  const histArgs = buildHistoricalArgs(
+    { name: 'get_historical', inputSchema: { properties: { symbol: {}, resolution: {}, range_from: {}, range_to: {} } } },
+    { brokerId: 'fyers', symbol: 'SENSEX', exchange: 'BSE', tf: '15m' }
+  );
+  assert.equal(histArgs.symbol, 'BSE:SENSEX-INDEX');
+  assert.equal(histArgs.resolution, '15');
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(histArgs.range_from));
+});
+
+test('extractNearestExpiry & normalizeAnyBrokerCandles handle mixed broker formats', () => {
+  assert.equal(
+    extractNearestExpiry({ data: ['2020-01-01', '2099-02-04', '2099-01-28'] }),
+    '2099-01-28'
+  );
+  assert.equal(
+    extractNearestExpiry({ expiries: [{ expiry_date: '2099-03-05' }, { expiry_date: '2099-02-19' }] }),
+    '2099-02-19'
+  );
+
+  // Unsorted tuple candles + duplicate timestamp + string epoch
+  const tuples = normalizeAnyBrokerCandles({
+    candles: [
+      ['1798700300', 25010, 25030, 25005, 25025, 1200],
+      [1798700000000, 25000, 25020, 24990, 25010, 1000],
+      [1798700300, 25010, 25035, 25005, 25028, 1300],
+    ],
+  });
+  assert.equal(tuples.length, 2);
+  assert.equal(tuples[0].time, 1798700000);
+  assert.equal(tuples[1].close, 25028);
+
+  const objs = normalizeAnyBrokerCandles([
+    { timestamp: '2026-12-31T09:15:00+05:30', open: 81500, high: 81550, low: 81490, close: 81540, vol: 5000 },
+  ]);
+  assert.equal(objs.length, 1);
+  assert.equal(objs[0].close, 81540);
+});
+
+test('normalizeAnyBrokerOptionChain parses Upstox, FYERS, Groww/nested, and flat rows cleanly', () => {
+  // 1. Upstox shape
+  const upstox = normalizeAnyBrokerOptionChain(
+    {
+      data: [
+        {
+          expiry: '2027-01-07',
+          strike_price: 24900,
+          underlying_spot_price: 25000,
+          call_options: { market_data: { ltp: 185, oi: 200000, prev_oi: 180000, oi_change: null, volume: 40000 }, option_greeks: { delta: 0.65, theta: -18 } },
+          put_options: { market_data: { ltp: 62, oi: 500000, prev_oi: 350000, volume: 90000 }, option_greeks: { delta: -0.35, theta: -16 } },
+        },
+        {
+          expiry: '2027-01-07',
+          strike_price: 25000,
+          underlying_spot_price: 25000,
+          call_options: { market_data: { ltp: 120, oi: 600000, prev_oi: 640000, volume: 120000 }, option_greeks: { delta: 0.51, theta: -22 } },
+          put_options: { market_data: { ltp: 112, oi: 650000, prev_oi: 480000, volume: 140000 }, option_greeks: { delta: -0.49, theta: -21 } },
+        },
+      ],
+    },
+    { brokerId: 'upstox', symbol: 'NIFTY', strikeCount: 15 }
+  );
+  assert.equal(upstox.spot, 25000);
+  // Null oi_change must fall back to oi - prev_oi (+20000), NOT 0!
+  assert.equal(upstox.optionChain[0].callChgOI, 20000);
+  assert.equal(upstox.optionChain[1].putOI, 650000);
+  assert.ok(upstox.optionChain.some((r) => r.isMaxTheta));
+  assert.ok(upstox.analytics?.trendMeter);
+
+  // 2. FYERS flat optionsChain shape
+  const fyers = normalizeAnyBrokerOptionChain(
+    {
+      data: {
+        optionsChain: [
+          { option_type: '', strike_price: -1, ltp: 25010 },
+          { option_type: 'CE', strike_price: 25000, ltp: 130, oi: 400000, oich: -50000, volume: 80000 },
+          { option_type: 'PE', strike_price: 25000, ltp: 115, oi: 700000, oich: 150000, volume: 110000 },
+          { option_type: 'CE', strike_price: 25100, ltp: 78, oi: 550000, oich: 80000, volume: 70000 },
+          { option_type: 'PE', strike_price: 25100, ltp: 168, oi: 220000, oich: -20000, volume: 30000 },
+        ],
+      },
+    },
+    { brokerId: 'fyers', symbol: 'NIFTY', strikeCount: 15 }
+  );
+  assert.equal(fyers.spot, 25010);
+  assert.equal(fyers.optionChain[0].callChgOI, -50000);
+  assert.equal(fyers.optionChain[0].putChgOI, 150000);
+  assert.ok(fyers.optionChain[0].callIV > 0);
+  assert.ok(fyers.maxPain > 0);
+
+  // 3. Groww / generic nested strikes[] shape
+  const groww = normalizeAnyBrokerOptionChain(
+    {
+      underlying_spot_price: 82000,
+      expiry: '2027-01-07',
+      strikes: [
+        { strike: 82000, ce: { ltp: 290, oi: 300000, oi_change: -40000, vol: 50000 }, pe: { ltp: 260, oi: 450000, oi_change: 90000, vol: 70000 } },
+      ],
+    },
+    { brokerId: 'groww', symbol: 'SENSEX', lotSize: 20 }
+  );
+  assert.equal(groww.lotSize, 20);
+  assert.equal(groww.optionChain[0].callOI, 300000);
+  assert.equal(groww.optionChain[0].putOI, 450000);
+  assert.equal(groww.optionChain[0].isMaxTheta, true);
+
+  // 4. Flat rows with prev_oi fallback
+  const flat = normalizeAnyBrokerOptionChain(
+    {
+      spot: 25000,
+      chain: [
+        { strike: 25000, call_ltp: 120, call_oi: 100000, call_prev_oi: 80000, put_ltp: 110, put_oi: 150000, put_prev_oi: 120000 },
+      ],
+    },
+    { brokerId: 'quantplay', symbol: 'NIFTY' }
+  );
+  assert.equal(flat.optionChain[0].callChgOI, 20000);
+  assert.equal(flat.optionChain[0].putChgOI, 30000);
+
+  // 5. Unknown payload returns null cleanly
+  assert.equal(normalizeAnyBrokerOptionChain({ foo: 'bar' }, { brokerId: 'unknown', symbol: 'NIFTY' }), null);
+});
+
+test('brokerOptionAdapter & UniversalMcpClient handle reviewer edge cases', async () => {
+  // #2: null / empty string open & oi_change must NOT become 0
+  const nullCandle = normalizeAnyBrokerCandles({ candles: [[1798700000, null, 25020, 24990, 25010, '']] });
+  assert.equal(nullCandle[0].open, 25010);
+  assert.equal(nullCandle[0].volume, 0);
+
+  // #3: row-level spot: 0 / expiry: '' must NOT overwrite opts.spot / opts.expiry
+  const zeroRowSpot = normalizeAnyBrokerOptionChain(
+    {
+      data: [
+        { strike_price: 24900, underlying_spot_price: 0, expiry: '', call_options: { market_data: { ltp: 180, oi: 100000, oi_change: '', prev_oi: 90000 } }, put_options: { market_data: { ltp: 50, oi: 100000 } } },
+        { strike_price: 25100, underlying_spot_price: 0, expiry: '', call_options: { market_data: { ltp: 55, oi: 100000 } }, put_options: { market_data: { ltp: 175, oi: 100000 } } },
+      ],
+    },
+    { brokerId: 'upstox', symbol: 'NIFTY', spot: 24920, expiry: '2027-01-07' }
+  );
+  assert.equal(zeroRowSpot.spot, 24920);
+  assert.equal(zeroRowSpot.expiry, '2027-01-07');
+  assert.equal(zeroRowSpot.optionChain[0].callChgOI, 10000);
+
+  // #4: FYERS non-CE/PE row with positive strike must be ignored
+  const fyersNonOpt = normalizeAnyBrokerOptionChain(
+    {
+      data: {
+        optionsChain: [
+          { option_type: 'FUT', strike_price: 25050, ltp: 25050 },
+          { option_type: 'CE', strike_price: 25000, ltp: 120, oi: 100000 },
+          { option_type: 'PE', strike_price: 25000, ltp: 110, oi: 120000 },
+        ],
+      },
+    },
+    { brokerId: 'fyers', symbol: 'NIFTY', spot: 25000 }
+  );
+  assert.equal(fyersNonOpt.optionChain.length, 1);
+  assert.equal(fyersNonOpt.optionChain[0].strike, 25000);
+
+  // #6: duplicate strikes & null rows must NOT collapse strikeStep to 1
+  const dupRows = normalizeAnyBrokerOptionChain(
+    {
+      spot: 25000,
+      strikes: [
+        null,
+        { strike: 25000, ce: { ltp: 120, oi: 100000 }, pe: { ltp: 110, oi: 100000 } },
+        { strike: 25000, ce: { ltp: 121, oi: 105000 }, pe: { ltp: 109, oi: 102000 } },
+        { strike: 25100, ce: { ltp: 70, oi: 120000 }, pe: { ltp: 160, oi: 80000 } },
+      ],
+    },
+    { brokerId: 'groww', symbol: 'NIFTY' }
+  );
+  assert.equal(dupRows.strikeStep, 100);
+  assert.equal(dupRows.optionChain.length, 2);
+
+  // #7: partial pre-normalized payload missing putTheta must NOT bypass normalizer
+  const partialPre = normalizeAnyBrokerOptionChain(
+    { optionChain: [{ strike: 25000, callLTP: 100, putLTP: 100, callDelta: 0.5 }] },
+    { brokerId: 'custom', symbol: 'NIFTY' }
+  );
+  assert.equal(partialPre, null);
+
+  // #8: DhanHQ payload missing last_price falls back to middle strike instead of null
+  const dhanNoSpot = normalizeAnyBrokerOptionChain(
+    {
+      data: {
+        oc: {
+          '24900': { ce: { oi: 1000, last_price: 180 }, pe: { oi: 2000, last_price: 60 } },
+          '25000': { ce: { oi: 2000, last_price: 120 }, pe: { oi: 2000, last_price: 110 } },
+          '25100': { ce: { oi: 3000, last_price: 70 }, pe: { oi: 1000, last_price: 170 } },
+        },
+      },
+    },
+    { brokerId: 'dhan-mcp', symbol: 'NIFTY', expiry: '2027-01-07' }
+  );
+  assert.equal(dhanNoSpot.spot, 25000);
+
+  // #9: authGroup quantplay brokers (angel-one) send exchange='NSE' (not 'NFO')
+  const angelArgs = buildOptionChainArgs(
+    { name: 'get_option_chain', inputSchema: { properties: { underlying: {}, exchange: {} } } },
+    { brokerId: 'angel-one', symbol: 'NIFTY', exchange: 'NFO' }
+  );
+  assert.equal(angelArgs.exchange, 'NSE');
+
+  // #1: callMarketAction must call connect() before checking tools when disconnected
+  const c = new UniversalMcpClient();
+  c.activeBrokerId = 'upstox';
+  c.ready = false;
+  c.tools = [];
+  let connectCalled = 0;
+  const calledTools = [];
+  c.connect = async () => {
+    connectCalled += 1;
+    c.ready = true;
+    c.procBrokerId = 'upstox';
+    c.tools = [
+      { name: 'get_option_contracts', inputSchema: { properties: { instrument_key: {} } } },
+      { name: 'get_option_chain', inputSchema: { required: ['instrument_key', 'expiry_date'], properties: { instrument_key: {}, expiry_date: {} } } },
+    ];
+    return { ok: true };
+  };
+  c.callTool = async (name, args) => {
+    calledTools.push({ name, args });
+    if (name === 'get_option_contracts') return { data: [{ expiry: '2099-02-04' }, { expiry: '2099-01-28' }] };
+    return { data: [] };
+  };
+  await c.callMarketAction('option_chain', { symbol: 'NIFTY', exchange: 'NFO' });
+  assert.equal(connectCalled, 1);
+  assert.equal(calledTools[0].name, 'get_option_contracts');
+  assert.equal(calledTools[1].name, 'get_option_chain');
+  assert.equal(calledTools[1].args.instrument_key, 'NSE_INDEX|Nifty 50');
+  assert.equal(calledTools[1].args.expiry_date, '2099-01-28');
 });

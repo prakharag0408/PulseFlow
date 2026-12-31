@@ -4,6 +4,11 @@ import { MarketSnapshot, OrderBaseline } from '../types/market';
 interface OptionChainTableProps {
   snapshot: MarketSnapshot;
   onAddBaseline: (baseline: Omit<OrderBaseline, 'id' | 'timestamp'>) => void;
+  onUseNseFallback?: () => void;
+  onSwitchToKite?: () => void;
+  showNseFallback?: boolean;
+  showKiteFallback?: boolean;
+  switchingFeed?: boolean;
   maxHeightPx?: number;
   showGreeks?: boolean;
   onToggleGreeks?: () => void;
@@ -30,6 +35,11 @@ const fmtPool = (lakhs: number) => {
 export const OptionChainTable: React.FC<OptionChainTableProps> = ({
   snapshot,
   onAddBaseline,
+  onUseNseFallback,
+  onSwitchToKite,
+  showNseFallback = false,
+  showKiteFallback = false,
+  switchingFeed = false,
   maxHeightPx = 440,
   showGreeks: controlledGreeks,
   onToggleGreeks,
@@ -72,12 +82,39 @@ export const OptionChainTable: React.FC<OptionChainTableProps> = ({
 
       <div className="overflow-auto" style={{ maxHeight: `${maxHeightPx}px` }}>
         {snapshot.optionChain.length === 0 ? (
-          <div className="py-10 text-center text-xs text-slate-500 font-mono">
-            {snapshot.feedError
-              ? `Live option chain unavailable: ${snapshot.feedError}`
-              : snapshot.symbol.exchange === 'MCX' && snapshot.spot > 0 && (snapshot.symbol.symbol === 'COPPER' || snapshot.symbol.symbol === 'ZINC')
-                ? `Futures-only contract — MCX options are not listed for ${snapshot.symbol.symbol}. Live futures chart is active above.`
-                : 'Waiting for live exchange option chain...'}
+          <div className="py-10 px-4 text-center text-xs text-slate-500 font-mono space-y-3">
+            <div>
+              {snapshot.feedError
+                ? `Live option chain unavailable: ${snapshot.feedError}`
+                : snapshot.symbol.exchange === 'MCX' && snapshot.spot > 0 && (snapshot.symbol.symbol === 'COPPER' || snapshot.symbol.symbol === 'ZINC')
+                  ? `Futures-only contract — MCX options are not listed for ${snapshot.symbol.symbol}. Live futures chart is active above.`
+                  : 'Waiting for live exchange option chain...'}
+            </div>
+            {snapshot.feedError &&
+              /option chain tool|no recognizable option chain/i.test(snapshot.feedError) &&
+              ((showNseFallback && onUseNseFallback && snapshot.symbol.exchange === 'NSE') ||
+                (showKiteFallback && onSwitchToKite)) && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {showNseFallback && onUseNseFallback && snapshot.symbol.exchange === 'NSE' && (
+                    <button
+                      disabled={switchingFeed}
+                      onClick={onUseNseFallback}
+                      className="rounded border border-cyan-500/40 bg-cyan-500/15 px-3 py-1 font-sans text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      Use NSE Public Chain
+                    </button>
+                  )}
+                  {showKiteFallback && onSwitchToKite && (
+                    <button
+                      disabled={switchingFeed}
+                      onClick={onSwitchToKite}
+                      className="rounded border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-sans text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      {switchingFeed ? 'Switching...' : 'Switch to Kite MCP'}
+                    </button>
+                  )}
+                </div>
+              )}
           </div>
         ) : (
           <table className="w-full min-w-[960px] border-collapse font-mono text-[11px] tabular-nums">

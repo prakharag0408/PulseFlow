@@ -59,7 +59,7 @@ function inferStrikeStep(sortedRows, atmStrike) {
 }
 
 export function normalizeNseOptionChain(nseJson, strikeCount = 15, opts = {}) {
-  const spot = Number(nseJson?.records?.underlyingValue || 0);
+  const spot = Number(nseJson?.records?.underlyingValue || opts.spot || 0);
   const expiry = nseJson?.records?.expiryDates?.[0] || '';
   const allRows = Array.isArray(nseJson?.filtered?.data)
     ? nseJson.filtered.data
@@ -167,7 +167,7 @@ export function normalizeNseOptionChain(nseJson, strikeCount = 15, opts = {}) {
 
 export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15, opts = {}) {
   const data = dhanJson?.data || dhanJson;
-  const spot = Number(data?.last_price || 0);
+  const spot = Number(data?.last_price || opts.spot || 0);
   const oc = data?.oc || {};
   const strikes = Object.keys(oc)
     .map((k) => ({ key: k, strike: Number(k), node: oc[k] }))

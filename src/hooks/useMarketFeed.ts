@@ -505,12 +505,16 @@ export function useMarketFeed(
     return true;
   }, [symbolCode, timeframe, sourceMode, refreshSec, activeBroker]);
 
+  const prevFeedKeyRef = useRef('');
   useEffect(() => {
     if (sourceMode === 'kite' && !brokerLoaded) return;
     const info = findSymbol(symbolCode);
+    const feedKey = `${sourceMode}:${activeBroker.id}`;
+    const feedChanged = prevFeedKeyRef.current !== '' && prevFeedKeyRef.current !== feedKey;
+    prevFeedKeyRef.current = feedKey;
     if (sourceMode !== 'sim') {
       setSnapshot((prev) =>
-        prev.symbol.symbol === info.symbol && !prev.sourceLabel.includes('Sim')
+        !feedChanged && prev.symbol.symbol === info.symbol && !prev.sourceLabel.includes('Sim')
           ? prev
           : {
               ...createEmptyLiveSnapshot(info, `Loading live ${info.displayName}...`),

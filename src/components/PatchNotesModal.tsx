@@ -9,6 +9,16 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.6',
+    date: '31 Dec 2026',
+    highlights: [
+      'UNIVERSAL BROKER OPTION CHAIN ADAPTER: translates outgoing MCP tool arguments from each broker\'s real inputSchema (FYERS, Upstox, DhanHQ, Groww, Quantplay [Angel One/Kotak Neo/Alice Blue/Shoonya], Flattrade, custom MCPs) and auto-resolves required nearest expiry dates before calling option_chain',
+      'NORMALIZES ALL 6 INDIAN BROKER JSON SHAPES: parses PulseFlow, DhanHQ data.oc, NSE records.data, Upstox call_options/put_options, FYERS flat optionsChain[], and generic nested/flat strike rows through PulseFlow\'s shared Black-Scholes IV, Theta Carry, Trend Meter, Writer Lifecycles & 14-signal engine',
+      'BROKER HISTORICAL CANDLE ADAPTER & RECONNECT-ON-RESTART: /api/mcp/chart now fetches & normalizes real historical candles from any connected broker MCP, and restarts automatically reconnect using saved OAuth tokens before checking tool capabilities',
+      'HONEST 1-CLICK FALLBACK FOR PORTFOLIO-ONLY MCPS (e.g. Sharekhan): shows "Use NSE Public Chain" (for NSE symbols) and "Switch to Kite MCP" right inside Option Chain when a connected broker exposes no option-chain tool, with zero simulated data',
+    ],
+  },
+  {
     version: '1.7.5',
     date: '31 Dec 2026',
     highlights: [

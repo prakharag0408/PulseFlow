@@ -35,6 +35,10 @@ import {
   normalizeNseOptionChain,
   normalizeDhanOptionChain,
 } from './optionChainNormalizer.js';
+import {
+  normalizeAnyBrokerCandles,
+  normalizeAnyBrokerOptionChain,
+} from './brokerOptionAdapter.js';
 import { isValidSymbol } from './quant.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -364,11 +368,48 @@ export function createBridgeApp(port = 8787) {
       if (isMcxSymbol(symbol)) {
         return res.json(await fetchMcxChart(symbol, tf, (m, p) => universalMcpClient.callMarketAction(m, p)));
       }
-      const qRes = await universalMcpClient.callMarketAction('quote', { instruments: [`NSE:${symbol}`, symbol] });
-      const dataObj = qRes?.data || qRes || {};
-      const q = dataObj[`NSE:${symbol}`] || dataObj[symbol] || Object.values(dataObj)[0];
-      const spot = Number(q?.last_price || q?.ltp || q?.price || 0);
-      if (!spot) throw new Error(`${broker.name} returned no live price for ${symbol}.`);
+      const exchange = symbol === 'SENSEX' ? 'BSE' : 'NSE';
+      await universalMcpClient.ensureConnected();
+      const st = universalMcpClient.getStatusSync();
+      let candles = [];
+      let spot = 0;
+      let prevClose = 0;
+
+      if (st.hasHistoryTool) {
+        try {
+          const hRes = await universalMcpClient.callMarketAction('historical', { symbol, exchange, tf });
+          candles = normalizeAnyBrokerCandles(hRes);
+          if (candles.length) {
+            spot = candles[candles.length - 1].close;
+            const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+            const prevDayBars = candles.filter(
+              (c) => new Date(c.time * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) < todayIst
+            );
+            prevClose = prevDayBars.length ? prevDayBars[prevDayBars.length - 1].close : candles[0].open;
+          }
+        } catch {
+          // continue to quote check below
+        }
+      }
+
+      if (st.hasQuoteTool || !spot) {
+        try {
+          const qRes = await universalMcpClient.callMarketAction('quote', { instruments: [`${exchange}:${symbol}`, symbol] });
+          const dataObj = qRes?.data || qRes || {};
+          const q = dataObj[`${exchange}:${symbol}`] || dataObj[symbol] || Object.values(dataObj)[0];
+          const qSpot = Number(q?.last_price || q?.ltp || q?.price || 0);
+          if (qSpot > 0) {
+            spot = qSpot;
+            prevClose = Number(q?.ohlc?.close || q?.prev_close || q?.prevClose || prevClose || qSpot);
+          }
+        } catch {
+          // keep candle spot if available
+        }
+      }
+
+      if (!spot && !candles.length) {
+        throw new Error(`${broker.name} returned no live price or candles for ${symbol}.`);
+      }
       res.json({
         ok: true,
         source: broker.id,
@@ -376,10 +417,10 @@ export function createBridgeApp(port = 8787) {
         ticker: symbol,
         tf,
         spot,
-        prevClose: Number(q?.ohlc?.close || q?.prevClose || spot),
+        prevClose: prevClose || spot,
         currency: 'INR',
-        exchangeName: 'NSE',
-        candles: [],
+        exchangeName: exchange,
+        candles,
         fetchedAt: new Date().toISOString(),
       });
     } catch (err) {
@@ -423,30 +464,47 @@ export function createBridgeApp(port = 8787) {
         );
         return res.json({ ok: true, source: broker.id, exchange: 'MCX', symbol, normalized });
       }
-      const raw = await universalMcpClient.callMarketAction('option_chain', {
-        underlying: symbol,
-        exchange: symbol === 'SENSEX' ? 'BFO' : 'NFO',
-      });
-      const candidate = raw?.normalized || raw?.data || raw;
-      const rowsValid =
-        Array.isArray(candidate?.optionChain) &&
-        candidate.optionChain.every(
-          (r) =>
-            Number.isFinite(Number(r?.strike)) &&
-            Number.isFinite(Number(r?.callLTP)) &&
-            Number.isFinite(Number(r?.putLTP)) &&
-            Number.isFinite(Number(r?.callDelta)) &&
-            Number.isFinite(Number(r?.putDelta))
-        );
-      if (!rowsValid) {
+      await universalMcpClient.ensureConnected();
+      const st = universalMcpClient.getStatusSync();
+      if (st.connected && !st.hasOptionChainTool) {
         return res.status(502).json({
           ok: false,
           source: broker.id,
           symbol,
-          error: `${broker.name} returned an unsupported option chain schema (no normalized strikes). Use Zerodha Kite or DhanHQ v2 for full option chain analytics.`,
+          reason: 'NO_OPTION_CHAIN_TOOL',
+          error: `${broker.name} does not expose an option chain tool (${st.tools.length} tool${st.tools.length === 1 ? '' : 's'} discovered). Use NSE Public Chain or switch to Zerodha Kite / DhanHQ for live option chains.`,
         });
       }
-      res.json({ ok: true, source: broker.id, symbol, normalized: candidate });
+      const reqExpiry = req.query.expiry ? String(req.query.expiry) : '';
+      const raw = await universalMcpClient.callMarketAction('option_chain', {
+        symbol,
+        underlying: symbol,
+        exchange: symbol === 'SENSEX' ? 'BFO' : 'NFO',
+        strikeCount: 15,
+        expiry: reqExpiry,
+      });
+      const cachedChart = chartCache.get(`${symbol}:${tf}`)?.payload;
+      const normalized = normalizeAnyBrokerOptionChain(raw, {
+        brokerId: broker.id,
+        symbol,
+        strikeCount: 15,
+        lotSize,
+        expiry: reqExpiry,
+        prevClose: cachedChart?.prevClose,
+        spotCandles: cachedChart?.candles,
+      });
+      if (!normalized || !Array.isArray(normalized.optionChain) || !normalized.optionChain.length) {
+        const toolName = universalMcpClient.getStatusSync().optionChainTool || 'option_chain';
+        const keys = raw && typeof raw === 'object' ? Object.keys(raw).slice(0, 8).join(', ') : typeof raw;
+        return res.status(502).json({
+          ok: false,
+          source: broker.id,
+          symbol,
+          reason: 'UNSUPPORTED_SCHEMA',
+          error: `${broker.name} tool "${toolName}" returned no recognizable option chain strikes (keys: ${keys || 'none'}).`,
+        });
+      }
+      res.json({ ok: true, source: broker.id, symbol, normalized });
     } catch (err) {
       res.status(502).json({
         ok: false,

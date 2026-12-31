@@ -42,7 +42,7 @@ export default function App() {
   const [mcxOpenTrigger, setMcxOpenTrigger] = useState(0);
   const [showGreeks, setShowGreeks] = useState(true);
   const [writerTab, setWriterTab] = useState<'CALL' | 'PUT' | 'BOTH'>('BOTH');
-  const [appVersion, setAppVersion] = useState('1.7.5');
+  const [appVersion, setAppVersion] = useState('1.7.6');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update
@@ -165,6 +165,27 @@ export default function App() {
     refreshLive,
     clearLogs,
   } = useMarketFeed(activeSymbol, timeframe, sourceMode, refreshSec, alertsOn);
+
+  const [switchingFeed, setSwitchingFeed] = useState(false);
+  const switchSeqRef = useRef(0);
+  const handleSwitchToKite = useCallback(async () => {
+    const seq = ++switchSeqRef.current;
+    setSwitchingFeed(true);
+    try {
+      const res = await fetch('/api/mcp/select', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brokerId: 'zerodha-kite' }),
+      });
+      if (!res.ok || seq !== switchSeqRef.current) return;
+      setActiveBroker({ id: 'zerodha-kite', shortName: 'Kite MCP', builtin: true });
+      setSourceMode('kite');
+    } catch {
+      // stay on current broker if bridge call fails
+    } finally {
+      if (seq === switchSeqRef.current) setSwitchingFeed(false);
+    }
+  }, [setActiveBroker]);
 
   const anyModalOpen = showShortcuts || showPatchNotes || showTradingView || showDataSource || showLog;
 
@@ -440,6 +461,11 @@ export default function App() {
             <OptionChainTable
               snapshot={snapshot}
               onAddBaseline={addBaseline}
+              showNseFallback={sourceMode !== 'nse-mcp'}
+              showKiteFallback={sourceMode !== 'kite' || !activeBroker.builtin}
+              switchingFeed={switchingFeed}
+              onUseNseFallback={() => setSourceMode('nse-mcp')}
+              onSwitchToKite={() => void handleSwitchToKite()}
               maxHeightPx={chainHeight}
               showGreeks={showGreeks}
               onToggleGreeks={() => setShowGreeks((v) => !v)}
