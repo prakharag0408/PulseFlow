@@ -18,7 +18,8 @@ interface BrokerMcpItem {
   name: string;
   shortName: string;
   vendor: string;
-  status: 'official' | 'byo-endpoint' | 'custom';
+  status: 'official' | 'gateway' | 'custom';
+  authMode?: 'oauth' | 'custom';
   builtin: boolean;
   supportsMCX: boolean;
   supportsOptions: boolean;
@@ -83,6 +84,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
   const [mcpUrl, setMcpUrl] = useState('');
   const [mcpCommand, setMcpCommand] = useState('');
   const [mcpAuthHeader, setMcpAuthHeader] = useState('');
+  const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
   const [discoveredTools, setDiscoveredTools] = useState<string[]>([]);
   const brokerMenuRef = useRef<HTMLDivElement>(null);
 
@@ -153,36 +155,36 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
     setMcpUrl(b.url || '');
     setMcpCommand(b.command || '');
     setMcpAuthHeader('');
+    setShowAdvancedEndpoint(b.id === 'custom');
     setDiscoveredTools([]);
     setKiteMsg(null);
-    if (b.builtin) {
+    if (b.builtin || b.url) {
       await fetch('/api/mcp/select', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ brokerId: b.id }),
       }).catch(() => null);
-      onBrokerChanged?.({ id: b.id, shortName: b.shortName, builtin: true });
+      onBrokerChanged?.({ id: b.id, shortName: b.shortName, builtin: b.builtin });
       onChangeSource('kite');
     }
   };
 
   const handleKiteLogin = async () => {
     setKiteBusy(true);
-    setKiteMsg(
-      selectedBroker.builtin
-        ? 'Opening Zerodha Kite login in your browser...'
-        : `Connecting to ${selectedBroker.name}...`
-    );
+    setKiteMsg(`Opening ${selectedBroker.shortName} login in your browser...`);
     try {
-      const payload = selectedBroker.builtin
-        ? { brokerId: 'zerodha-kite' }
-        : {
-            brokerId: selectedBroker.id,
-            transport: mcpTransport,
-            url: mcpUrl.trim(),
-            command: mcpCommand.trim(),
-            authHeader: mcpAuthHeader.trim() || undefined,
-          };
+      const payload =
+        selectedBroker.builtin
+          ? { brokerId: 'zerodha-kite' }
+          : showAdvancedEndpoint || selectedBroker.id === 'custom'
+            ? {
+                brokerId: selectedBroker.id,
+                transport: mcpTransport,
+                url: mcpUrl.trim(),
+                command: mcpCommand.trim(),
+                authHeader: mcpAuthHeader.trim() || undefined,
+              }
+            : { brokerId: selectedBroker.id };
       const res = await fetch('/api/mcp/connect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -370,10 +372,10 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                   className="rounded bg-emerald-600 px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-emerald-500 disabled:opacity-45 cursor-pointer"
                 >
                   {kiteBusy
-                    ? 'Connecting...'
+                    ? 'Opening Login...'
                     : selectedBroker.builtin
-                      ? 'Connect My Kite'
-                      : `Connect ${selectedBroker.shortName}`}
+                      ? 'Login to Kite'
+                      : `Login to ${selectedBroker.shortName}`}
                 </button>
                 <button
                   disabled={kiteBusy || !backendOnline}
@@ -396,7 +398,12 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                   <span className="truncate font-semibold">{selectedBroker.name}</span>
                   {selectedBroker.status === 'official' && (
                     <span className="shrink-0 rounded bg-emerald-500/15 border border-emerald-500/35 px-1 py-px font-mono text-[9px] text-emerald-300">
-                      official
+                      one-click login
+                    </span>
+                  )}
+                  {selectedBroker.status === 'gateway' && (
+                    <span className="shrink-0 rounded bg-cyan-500/15 border border-cyan-500/35 px-1 py-px font-mono text-[9px] text-cyan-300">
+                      gateway login
                     </span>
                   )}
                   {selectedBroker.supportsMCX && (
@@ -440,13 +447,23 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                           <div className="min-w-0 pr-2">
                             <div className="truncate font-semibold">{b.name}</div>
                             <div className="truncate text-[9.5px] text-slate-500">
-                              {b.vendor} · {b.status === 'official' ? 'hosted endpoint' : 'bring URL or command'}
+                              {b.vendor} ·{' '}
+                              {b.status === 'official'
+                                ? 'direct broker OAuth login'
+                                : b.status === 'gateway'
+                                  ? 'hosted multi-broker OAuth'
+                                  : 'custom URL / stdio'}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-1 font-mono text-[8.5px]">
                             {b.status === 'official' && (
                               <span className="rounded bg-emerald-500/15 px-1 py-px text-emerald-300">
-                                OFFICIAL
+                                OAUTH
+                              </span>
+                            )}
+                            {b.status === 'gateway' && (
+                              <span className="rounded bg-cyan-500/15 px-1 py-px text-cyan-300">
+                                GATEWAY
                               </span>
                             )}
                             {b.supportsMCX && (
@@ -463,8 +480,8 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
               )}
             </div>
 
-            {/* Extra config fields shown ONLY for non-Kite broker MCPs */}
-            {!selectedBroker.builtin && (
+            {/* Extra config fields hidden for one-click brokers — shown ONLY for Custom MCP or if user toggles Advanced */}
+            {!selectedBroker.builtin && (selectedBroker.id === 'custom' || showAdvancedEndpoint) && (
               <div className="space-y-2 rounded border border-[#1e2a3a] bg-[#090d12] p-2.5">
                 <div className="flex items-center gap-2 text-[10.5px]">
                   <button
@@ -518,13 +535,24 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
               </div>
             )}
 
-            <p className="text-[10.5px] text-slate-400">
-              {selectedBroker.note} Sessions stay isolated in{' '}
-              <code>
-                %APPDATA%\PulseFlow\{selectedBroker.builtin ? 'kite-auth' : `mcp-auth\\${selectedBroker.id}`}
-              </code>
-              .
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
+              <span>
+                {selectedBroker.note} Sessions stay isolated in{' '}
+                <code>
+                  %APPDATA%\PulseFlow\{selectedBroker.builtin ? 'kite-auth' : `mcp-auth\\${selectedBroker.id}`}
+                </code>
+                .
+              </span>
+              {!selectedBroker.builtin && selectedBroker.id !== 'custom' && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedEndpoint((v) => !v)}
+                  className="text-[10px] text-slate-500 hover:text-cyan-300 underline cursor-pointer shrink-0"
+                >
+                  {showAdvancedEndpoint ? 'Hide endpoint' : 'Advanced endpoint'}
+                </button>
+              )}
+            </div>
             {discoveredTools.length > 0 && (
               <div className="text-[10px] font-mono text-emerald-300/90">
                 Tools: {discoveredTools.join(', ')}

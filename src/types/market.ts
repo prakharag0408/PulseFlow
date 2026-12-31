@@ -41,8 +41,25 @@ export interface SymbolInfo {
   dhanScripId?: number;
 }
 
+export type SignalTag =
+  | 'FLIP BEAR'
+  | 'FLIP BULL'
+  | 'SQZ UP'
+  | 'SQZ DN'
+  | 'PE WALL'
+  | 'CE WALL'
+  | 'VWAP +'
+  | 'VWAP -'
+  | 'D-A'
+  | 'S-A'
+  | 'EXHAUST'
+  | 'FADE'
+  | 'BUY'
+  | 'SELL'
+  | 'EXIT';
+
 export interface CandleSignalDetail {
-  tag: 'FLIP BEAR' | 'FLIP BULL' | 'FADE' | 'S-A' | 'BUY' | 'EXIT';
+  tag: SignalTag;
   direction: 'BULLISH' | 'BEARISH';
   title: string;
   confidence: number;
@@ -76,7 +93,7 @@ export interface CandlePoint {
   deltaLots15m: number;
   deltaMultiple: number;
   // Signal annotations directly on candle
-  signalTag?: 'FLIP BEAR' | 'FLIP BULL' | 'FADE' | 'S-A' | 'BUY' | 'EXIT';
+  signalTag?: SignalTag;
   buyDot?: boolean;
   exitDot?: boolean;
   signalDetail?: CandleSignalDetail;

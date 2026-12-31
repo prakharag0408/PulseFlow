@@ -919,6 +919,12 @@ export function enrichSpotCandlesWithRealOi({
 
     const nearestStrike = Math.round(c.close / safeStep) * safeStep;
     const activePcr = oi.localPcr || pcr;
+    const prevVwapDist = i > 0 ? prev.close - vwap : 0;
+    const nearCeWall = topCeWall > 0 && Math.abs(c.high - topCeWall) <= safeStep * 0.55;
+    const nearPeWall = topPeWall > 0 && Math.abs(c.low - topPeWall) <= safeStep * 0.55;
+    const prev3 = i >= 3 ? spotCandles.slice(i - 3, i) : [];
+    const bullRun3 = prev3.length === 3 && prev3.every((b) => b.close >= b.open) && c.close > prev3[0].open;
+    const bearRun3 = prev3.length === 3 && prev3.every((b) => b.close <= b.open) && c.close < prev3[0].open;
 
     const attachSignal = (tag, direction, title, confidence, reasons, keyStrike) => {
       out.signalTag = tag;
@@ -946,7 +952,63 @@ export function enrichSpotCandlesWithRealOi({
       lastSignalTag = tag;
     };
 
-    // 1. FLIP BULL: Strong Put Writing and/or Call Short Covering + upside structural breakout
+    // 1. SQZ UP: Explosive Call Short-Covering Squeeze (big green expansion bar + rapid CE unwinding)
+    if (
+      i - lastSignalBar >= 2 &&
+      callShortCovering &&
+      ceSpeed >= 1.3 &&
+      isBull &&
+      body / candleRange >= 0.58 &&
+      upperWick / candleRange <= 0.22 &&
+      c.close > prev.high
+    ) {
+      activeRegimeDir = 'BULL';
+      attachSignal(
+        'SQZ UP',
+        'BULLISH',
+        'SQZ UP · Call Writer Short-Covering Squeeze',
+        78 + Math.min(18, ceSpeed * 4 + (dPE15m > 0 ? 5 : 0)),
+        [
+          `Call writers capitulating fast: ${ceLots15mK}k CE lots covered in 15m (${ceSpeed}x speed)`,
+          dPE15m > 0
+            ? `Put writers piling on simultaneously (+${peLots15mK}k PE lots, ${peSpeed}x speed)`
+            : `Strong expansion bar (${Math.round((body / candleRange) * 100)}% body) cleared prior high (${prev.high.toFixed(1)})`,
+          `Support floor shifting up toward ${topPeWall || nearestStrike} · Band PCR ${activePcr.toFixed(2)}`,
+        ],
+        topPeWall || nearestStrike
+      );
+      return out;
+    }
+
+    // 2. SQZ DN: Explosive Put Writer Capitulation / Unwind Flush
+    if (
+      i - lastSignalBar >= 2 &&
+      putShortCovering &&
+      peSpeed >= 1.3 &&
+      !isBull &&
+      body / candleRange >= 0.58 &&
+      lowerWick / candleRange <= 0.22 &&
+      c.close < prev.low
+    ) {
+      activeRegimeDir = 'BEAR';
+      attachSignal(
+        'SQZ DN',
+        'BEARISH',
+        'SQZ DN · Put Writer Unwind Flush',
+        78 + Math.min(18, peSpeed * 4 + (dCE15m > 0 ? 5 : 0)),
+        [
+          `Put writers exiting fast: ${peLots15mK}k PE lots unwound in 15m (${peSpeed}x speed)`,
+          dCE15m > 0
+            ? `Call writers aggressively adding resistance (+${ceLots15mK}k CE lots, ${ceSpeed}x speed)`
+            : `Bearish expansion bar (${Math.round((body / candleRange) * 100)}% body) broke prior low (${prev.low.toFixed(1)})`,
+          `Overhead resistance cap at ${topCeWall || nearestStrike} · Band PCR ${activePcr.toFixed(2)}`,
+        ],
+        topCeWall || nearestStrike
+      );
+      return out;
+    }
+
+    // 3. FLIP BULL: Strong Put Writing and/or Call Short Covering + upside structural breakout
     const bullBreakout = isBull && (c.close > priorHigh || (c.close > prev.high && c.close > vwap && body / candleRange >= 0.42));
     if (
       activeRegimeDir !== 'BULL' &&
@@ -977,7 +1039,7 @@ export function enrichSpotCandlesWithRealOi({
       return out;
     }
 
-    // 2. FLIP BEAR: Strong Call Writing and/or Put Unwinding + downside breakdown
+    // 4. FLIP BEAR: Strong Call Writing and/or Put Unwinding + downside breakdown
     const bearBreakdown = !isBull && (c.close < priorLow || (c.close < prev.low && c.close < vwap && body / candleRange >= 0.42));
     if (
       activeRegimeDir !== 'BEAR' &&
@@ -1008,7 +1070,89 @@ export function enrichSpotCandlesWithRealOi({
       return out;
     }
 
-    // 3. BUY: Continuation / dip-defense buy during active Put Writing surge
+    // 5. VWAP +: Clean reclaim from below to above session VWAP with positive net writer flow
+    if (i - lastSignalBar >= 3 && prevVwapDist < 0 && c.close > vwap && isBull && netVelRatio >= 0.35) {
+      activeRegimeDir = 'BULL';
+      attachSignal(
+        'VWAP +',
+        'BULLISH',
+        'VWAP + · Bullish VWAP Reclaim Backed by Writers',
+        68 + Math.min(18, netVelRatio * 7),
+        [
+          `Price crossed cleanly back above session VWAP (${vwap.toFixed(1)})`,
+          `15m net writer flow turned positive (${deltaLots15m >= 0 ? '+' : ''}${deltaLots15m}k lots · PE ${peSpeed}x)`,
+          `Nearest defended strike: ${topPeWall || nearestStrike} · PCR ${activePcr.toFixed(2)}`,
+        ],
+        topPeWall || nearestStrike
+      );
+      return out;
+    }
+
+    // 6. VWAP -: Clean loss of session VWAP with negative net writer flow
+    if (i - lastSignalBar >= 3 && prevVwapDist > 0 && c.close < vwap && !isBull && netVelRatio <= -0.35) {
+      activeRegimeDir = 'BEAR';
+      attachSignal(
+        'VWAP -',
+        'BEARISH',
+        'VWAP - · Bearish VWAP Loss Backed by Call Writers',
+        68 + Math.min(18, Math.abs(netVelRatio) * 7),
+        [
+          `Price slipped cleanly below session VWAP (${vwap.toFixed(1)})`,
+          `15m net writer flow turned negative (${deltaLots15m}k lots · CE ${ceSpeed}x)`,
+          `Overhead supply wall: ${topCeWall || nearestStrike} · PCR ${activePcr.toFixed(2)}`,
+        ],
+        topCeWall || nearestStrike
+      );
+      return out;
+    }
+
+    // 7. PE WALL: Put OI wall bounce / defense
+    if (
+      i - lastSignalBar >= 3 &&
+      nearPeWall &&
+      lowerWick / candleRange >= 0.32 &&
+      c.close > topPeWall &&
+      dPE15m > normalSideContracts15m * 0.3
+    ) {
+      attachSignal(
+        'PE WALL',
+        'BULLISH',
+        `PE WALL · Put Writers Defending ${topPeWall}`,
+        70 + Math.min(18, peSpeed * 4),
+        [
+          `Spot tested Put OI wall (${topPeWall}) and rejected lower (${lowerWick.toFixed(1)} pt lower wick)`,
+          `Put writers actively defended the strike: +${peLots15mK}k PE lots added in 15m (${peSpeed}x)`,
+          `Live support zone intact while closing above ${topPeWall} · PCR ${activePcr.toFixed(2)}`,
+        ],
+        topPeWall
+      );
+      return out;
+    }
+
+    // 8. CE WALL: Call OI wall rejection
+    if (
+      i - lastSignalBar >= 3 &&
+      nearCeWall &&
+      upperWick / candleRange >= 0.32 &&
+      c.close < topCeWall &&
+      dCE15m > normalSideContracts15m * 0.3
+    ) {
+      attachSignal(
+        'CE WALL',
+        'BEARISH',
+        `CE WALL · Call Writers Holding ${topCeWall}`,
+        70 + Math.min(18, ceSpeed * 4),
+        [
+          `Spot tested Call OI wall (${topCeWall}) and rejected higher (${upperWick.toFixed(1)} pt upper wick)`,
+          `Call writers actively defended the ceiling: +${ceLots15mK}k CE lots added in 15m (${ceSpeed}x)`,
+          `Overhead resistance intact below ${topCeWall} · PCR ${activePcr.toFixed(2)}`,
+        ],
+        topCeWall
+      );
+      return out;
+    }
+
+    // 9. BUY: Continuation / dip-defense buy during active Put Writing surge
     if (
       i - lastSignalBar >= 3 &&
       netVelRatio >= 0.75 &&
@@ -1036,7 +1180,57 @@ export function enrichSpotCandlesWithRealOi({
       return out;
     }
 
-    // 4. S-A (Supply Absorption): Call writers absorbing rally wick near resistance
+    // 10. SELL: Continuation short during active Call Writing surge below VWAP
+    if (
+      i - lastSignalBar >= 3 &&
+      netVelRatio <= -0.75 &&
+      dCE15m > normalSideContracts15m * 0.6 &&
+      !isBull &&
+      c.close < prev.low &&
+      c.close <= vwap
+    ) {
+      activeRegimeDir = 'BEAR';
+      attachSignal(
+        'SELL',
+        'BEARISH',
+        'SELL · Call Writer Rally Cap & Trend Continuation',
+        70 + Math.min(18, Math.abs(netVelRatio) * 5),
+        [
+          `Sustained Call Writing: +${ceLots15mK}k CE lots in 15m (${ceSpeed}x speed) capping bounces`,
+          putShortCovering
+            ? `Put writers actively unwinding (${peLots15mK}k lots) accelerating downside`
+            : `Net 15m writer flow ${deltaLots15m}k lots favoring bears`,
+          `Bearish close (${c.close.toFixed(1)}) lost prior bar low beneath VWAP (${vwap.toFixed(1)})`,
+        ],
+        topCeWall || nearestStrike
+      );
+      return out;
+    }
+
+    // 11. D-A (Demand Absorption): Put writers absorbing downside dump wick near low
+    if (
+      i - lastSignalBar >= 3 &&
+      dPE15m > normalSideContracts15m * 0.65 &&
+      netVelRatio >= 0.45 &&
+      lowerWick / candleRange >= 0.36 &&
+      c.low <= priorLow * 1.0005
+    ) {
+      attachSignal(
+        'D-A',
+        'BULLISH',
+        'D-A · Put Writers Absorbing Downside Supply',
+        66 + Math.min(18, peSpeed * 4),
+        [
+          `Demand Absorption: +${peLots15mK}k PE lots written into selloff (${peSpeed}x speed)`,
+          `Lower rejection wick (${lowerWick.toFixed(1)} pts) shows buyers/writers absorbing sellers at ${nearestStrike}`,
+          `15m net flow turned positive (+${deltaLots15m}k lots) · Support wall ${topPeWall || nearestStrike}`,
+        ],
+        topPeWall || nearestStrike
+      );
+      return out;
+    }
+
+    // 12. S-A (Supply Absorption): Call writers absorbing rally wick near resistance
     if (
       i - lastSignalBar >= 3 &&
       dCE15m > normalSideContracts15m * 0.65 &&
@@ -1044,23 +1238,56 @@ export function enrichSpotCandlesWithRealOi({
       upperWick / candleRange >= 0.36 &&
       c.high >= priorHigh * 0.9995
     ) {
-      const reasons = [
-        `Supply Absorption: +${ceLots15mK}k CE lots written into rally (${ceSpeed}x speed)`,
-        `Upper rejection wick (${upperWick.toFixed(1)} pts) shows sellers absorbing buyers at ${nearestStrike}`,
-        `15m net flow turned negative (${deltaLots15m}k lots) · Resistance wall ${topCeWall || nearestStrike}`,
-      ];
       attachSignal(
         'S-A',
         'BEARISH',
         'S-A · Call Writers Absorbing Upside Supply',
         66 + Math.min(18, ceSpeed * 4),
-        reasons,
+        [
+          `Supply Absorption: +${ceLots15mK}k CE lots written into rally (${ceSpeed}x speed)`,
+          `Upper rejection wick (${upperWick.toFixed(1)} pts) shows sellers absorbing buyers at ${nearestStrike}`,
+          `15m net flow turned negative (${deltaLots15m}k lots) · Resistance wall ${topCeWall || nearestStrike}`,
+        ],
         topCeWall || nearestStrike
       );
       return out;
     }
 
-    // 5. FADE: Mean-reversion rejection at stretched high/low when OI flow diverges
+    // 13. EXHAUST: 3-bar directional run stalls while OI velocity flips against the move
+    if (i - lastSignalBar >= 3 && lastSignalTag !== 'EXHAUST') {
+      if (bullRun3 && !isBull && netVelRatio <= -0.15) {
+        attachSignal(
+          'EXHAUST',
+          'BEARISH',
+          'EXHAUST · Bullish Momentum Stalling / Writer Divergence',
+          62 + Math.min(16, ceSpeed * 3),
+          [
+            `3-bar upside run stalled with bearish reversal bar at ${c.close.toFixed(1)}`,
+            `OI flow flipped negative (${deltaLots15m}k lots net) as Call writers stepped back in`,
+            `Good zone to tighten longs / watch ${topCeWall || nearestStrike} resistance`,
+          ],
+          topCeWall || nearestStrike
+        );
+        return out;
+      }
+      if (bearRun3 && isBull && netVelRatio >= 0.15) {
+        attachSignal(
+          'EXHAUST',
+          'BULLISH',
+          'EXHAUST · Bearish Momentum Stalling / Demand Return',
+          62 + Math.min(16, peSpeed * 3),
+          [
+            `3-bar selloff stalled with bullish stabilization bar at ${c.close.toFixed(1)}`,
+            `OI flow flipped positive (+${deltaLots15m}k lots net) as Put writers resumed defending`,
+            `Good zone to tighten shorts / watch ${topPeWall || nearestStrike} support`,
+          ],
+          topPeWall || nearestStrike
+        );
+        return out;
+      }
+    }
+
+    // 14. FADE: Mean-reversion rejection at stretched high/low when OI flow diverges
     if (i - lastSignalBar >= 3 && lastSignalTag !== 'FADE') {
       const stretchedUp = c.high > priorHigh && !isBull && upperWick >= body * 0.6 && netVelRatio < 0.25;
       const stretchedDown = c.low < priorLow && isBull && lowerWick >= body * 0.6 && netVelRatio > -0.25;

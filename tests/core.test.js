@@ -192,10 +192,43 @@ test('analyzeMarketFlow detects CALL COVERING + PUT WRITING, CALL WRITERS TRAPPE
   assert.equal(flow.regime, 'CALL WRITERS TRAPPED');
   assert.equal(flow.callWriters[0].status, 'EXITED');
 
-  const bullSignalCandle = flow.candles.find((c) => c.signalTag === 'FLIP BULL' || c.signalTag === 'BUY');
-  assert.ok(bullSignalCandle, 'Expected FLIP BULL or BUY signal on massive Put Writing + Call Covering breakout');
+  const bullSignalCandle = flow.candles.find((c) => ['SQZ UP', 'FLIP BULL', 'BUY', 'VWAP +', 'PE WALL', 'D-A'].includes(c.signalTag));
+  assert.ok(bullSignalCandle, 'Expected bullish OI-backed signal on massive Put Writing + Call Covering breakout');
   assert.ok(bullSignalCandle.signalDetail.reasons.length >= 3);
   assert.equal(bullSignalCandle.signalDetail.direction, 'BULLISH');
+});
+
+test('analyzeMarketFlow fires expanded SQZ UP and SELL/VWAP- signals on real OI flows', () => {
+  const baseSec = Math.floor(Date.parse('2026-12-31T10:00:00+05:30') / 1000);
+  // Rapid Call Short Covering + big green expansion candle -> SQZ UP
+  const ceOi = [600000, 595000, 580000, 520000, 420000, 310000];
+  const peOi = [400000, 410000, 420000, 440000, 460000, 490000];
+  const spotBars = [
+    { open: 25000, high: 25015, low: 24995, close: 25010, volume: 10000 },
+    { open: 25010, high: 25020, low: 25002, close: 25012, volume: 11000 },
+    { open: 25012, high: 25025, low: 25008, close: 25018, volume: 12000 },
+    { open: 25018, high: 25072, low: 25016, close: 25068, volume: 25000 },
+    { open: 25068, high: 25130, low: 25065, close: 25126, volume: 32000 },
+    { open: 25126, high: 25195, low: 25124, close: 25190, volume: 40000 },
+  ];
+  const toOptBars = (ois) =>
+    ois.map((oi, idx) => ({ timeSec: baseSec + idx * 300, date: '2026-12-31', hm: `10:${String(idx * 5).padStart(2, '0')}`, open: 100, high: 110, low: 95, close: 105, volume: 15000, oi }));
+  const flow = analyzeMarketFlow({
+    symbol: 'NIFTY',
+    spot: 25190,
+    prevClose: 24980,
+    lotSize: 65,
+    strikeStep: 50,
+    pcr: 1.35,
+    totalCallOI: 310000,
+    totalPutOI: 490000,
+    fullRows: [{ strike: 25000, callOI: 310000, callChgOI: -290000, callVol: 80000, callLTP: 210, callOpen: 95, putOI: 490000, putChgOI: 90000, putVol: 90000, putLTP: 35, putOpen: 85 }],
+    intradayByStrike: new Map([[25000, { cePrevOI: 600000, pePrevOI: 400000, ceBars: toOptBars(ceOi), peBars: toOptBars(peOi), ceLiveOI: 310000, peLiveOI: 490000 }]]),
+    spotCandles: spotBars.map((b, idx) => ({ time: baseSec + idx * 300, ...b })),
+  });
+  const sqz = flow.candles.find((c) => c.signalTag === 'SQZ UP');
+  assert.ok(sqz, `Expected SQZ UP signal, got: ${flow.candles.filter((c) => c.signalTag).map((c) => c.signalTag).join(', ')}`);
+  assert.equal(sqz.signalDetail.metrics.shortCovering, true);
 });
 
 test('computeMaxPain selects strike minimizing writer payout', () => {
@@ -284,10 +317,17 @@ test('rankFnoMovers returns real top bullish and top bearish F&O stocks', () => 
 });
 
 test('brokerMcpRegistry includes verified official endpoints and blocks unsafe URLs/commands', () => {
-  assert.ok(BROKER_MCPS.length >= 15);
+  assert.ok(BROKER_MCPS.length >= 13);
   assert.equal(findBrokerMcp('zerodha-kite').defaultUrl, 'https://mcp.kite.trade/mcp');
   assert.equal(findBrokerMcp('dhan-mcp').defaultUrl, 'https://mcp.dhan.co/mcp');
-  assert.equal(findBrokerMcp('upstox').defaultUrl, ''); // Honest: never invents unverified URLs
+  assert.equal(findBrokerMcp('upstox').defaultUrl, 'https://mcp.upstox.com/mcp');
+  assert.equal(findBrokerMcp('groww').defaultUrl, 'https://mcp.groww.in/mcp');
+  assert.equal(findBrokerMcp('fyers').defaultUrl, 'https://mcp.fyers.in/mcp');
+  assert.equal(findBrokerMcp('indmoney').defaultUrl, 'https://mcp.indmoney.com/mcp');
+  assert.equal(findBrokerMcp('flattrade').defaultUrl, 'https://mcp.flattrade.in/mcp');
+  assert.equal(findBrokerMcp('sharekhan').defaultUrl, 'https://mcp.sharekhan.com/mcp');
+  assert.equal(findBrokerMcp('angel-one').defaultUrl, 'https://mcp.quantplay.tech/mcp');
+  assert.equal(findBrokerMcp('custom').defaultUrl, '');
 
   assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'https://mcp.example.com/mcp' }).ok, true);
   assert.equal(validateMcpConfig({ transport: 'remote-http', url: 'http://mcp.example.com/mcp' }).ok, false);

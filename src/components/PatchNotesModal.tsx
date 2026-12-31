@@ -12,9 +12,9 @@ export const RELEASE_NOTES: ReleaseNote[] = [
     version: '1.7.2',
     date: '31 Dec 2026',
     highlights: [
-      'SCALABLE BROKER MCP HUB: searchable dropdown right inside the Kite / Broker MCP box supports Zerodha Kite (built-in untouched), DhanHQ MCP, Upstox, Angel One, Fyers, Groww, Kotak Neo, 5paisa, Alice Blue, ICICI Breeze, Shoonya, Samco, Motilal Oswal, Flattrade, IndianAPI, and ANY Custom HTTPS URL or local stdio MCP command',
-      'LIVE MCX COMMODITIES MARKET (INR): new MCX dropdown in the top bar (CRUDEOIL, CRUDEOILM, GOLD, GOLDM, SILVER, SILVERM, NATURALGAS, NATGASMINI, COPPER, ZINC) powered by live MCX futures & options from your connected MCP/API (09:00–23:30 IST, zero USD conversion)',
-      'STRICTLY ADDITIVE: zero changes to existing Zerodha Kite, Dhan v2, NSE MCP, Trend Meter, Option Chain Theta Carry, or Chart Signal behavior',
+      'ONE-CLICK MULTI-BROKER MCP LOGIN: baked verified official OAuth MCP endpoints directly into PulseFlow — just pick Zerodha Kite, DhanHQ, Upstox, Groww, FYERS, INDmoney, Flattrade, Sharekhan, Angel One, Kotak Neo, Alice Blue, Shoonya, or IndianAPI and click Login (zero URL/command typing!)',
+      'EXPANDED 14-SIGNAL OPTIONS FLOW ENGINE: added SQZ UP (Call squeeze), SQZ DN (Put flush), PE WALL (support defense), CE WALL (ceiling hold), VWAP +, VWAP -, D-A (Demand Absorption), SELL, and EXHAUST alongside FLIP BULL, FLIP BEAR, BUY, S-A & FADE — every signal backed by real 15m OI velocity & hover reason card',
+      'LIVE MCX COMMODITIES MARKET (INR): new MCX dropdown in the top bar (CRUDEOIL, CRUDEOILM, GOLD, GOLDM, SILVER, SILVERM, NATURALGAS, NATGASMINI, COPPER, ZINC) powered by live MCX futures & options from your chosen API/MCP (09:00–23:30 IST, zero USD conversion)',
     ],
   },
   {

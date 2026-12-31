@@ -358,20 +358,28 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.fill();
       }
       if (c.signalTag) {
-        const isBearTag = c.signalTag === 'FLIP BEAR' || c.signalTag === 'S-A' || c.signalTag === 'EXIT';
+        const isBearTag = c.signalDetail
+          ? c.signalDetail.direction === 'BEARISH'
+          : c.signalTag === 'FLIP BEAR' || c.signalTag === 'S-A' || c.signalTag === 'SELL' || c.signalTag === 'SQZ DN' || c.signalTag === 'CE WALL' || c.signalTag === 'VWAP -' || c.signalTag === 'EXIT';
+        const isSqueeze = c.signalTag === 'SQZ UP' || c.signalTag === 'SQZ DN';
+        const isExhaust = c.signalTag === 'EXHAUST';
         const tagY = isBearTag ? yHigh - 17 : yLow + 19;
         ctx.font = '700 8.5px "Inter", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const tw = ctx.measureText(c.signalTag).width + 8;
-        ctx.fillStyle = isBearTag ? 'rgba(244, 63, 94, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-        ctx.strokeStyle = isBearTag ? '#f43f5e' : '#10b981';
-        ctx.lineWidth = 1;
+        ctx.fillStyle = isExhaust
+          ? 'rgba(245, 158, 11, 0.24)'
+          : isSqueeze
+            ? isBearTag ? 'rgba(225, 29, 72, 0.34)' : 'rgba(16, 185, 129, 0.34)'
+            : isBearTag ? 'rgba(244, 63, 94, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+        ctx.strokeStyle = isExhaust ? '#f59e0b' : isBearTag ? '#f43f5e' : '#10b981';
+        ctx.lineWidth = isSqueeze ? 1.4 : 1;
         ctx.beginPath();
         ctx.roundRect(x - tw / 2, tagY - 7, tw, 14, 3);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = isBearTag ? '#fda4af' : '#6ee7b7';
+        ctx.fillStyle = isExhaust ? '#fde68a' : isBearTag ? '#fda4af' : '#6ee7b7';
         ctx.fillText(c.signalTag, x, tagY);
       }
     }
