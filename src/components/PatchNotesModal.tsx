@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.0.1',
+    date: '01 Jan 2027',
+    highlights: [
+      'FIXED DHAN DATA API GLITCH CANDLES (BSE SENSEX & INDICES): Dhan mode now fetches real exchange intraday candles directly from DhanHQ v2 (`POST /v2/charts/intraday`) instead of Yahoo Finance ^BSESN',
+      'YAHOO BAD-TICK SANITIZER: added glitch-spike filtering on the Yahoo Finance fallback chart (/api/chart) so corrupted 500+ pt vertical bad ticks on ^BSESN never distort the price chart again',
+      'Added 10s AbortController timeouts on DhanHQ option-chain & intraday chart requests',
+    ],
+  },
+  {
     version: '2.0.0',
     date: '31 Dec 2026',
     highlights: [

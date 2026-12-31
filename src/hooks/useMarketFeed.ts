@@ -545,13 +545,23 @@ export function useMarketFeed(
           .catch(() => null);
       }
     } else {
-      // Never route MCX commodities to Yahoo Finance (prevents USD futures leaking into INR MCX!)
+      // In Dhan mode, fetch REAL exchange intraday candles from DhanHQ v2 (/api/dhan/chart) first!
+      // Fall back to sanitized /api/chart only for NSE-MCP or unmapped Dhan symbols (never MCX!).
       if (info.exchange !== 'MCX') {
-        chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
-          signal: controller.signal,
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null);
+        if (sourceMode === 'dhan') {
+          chartRes = await fetch(`/api/dhan/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+            signal: controller.signal,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+        }
+        if (!chartRes?.ok) {
+          chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+            signal: controller.signal,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+        }
       }
 
       if (controller.signal.aborted) return false;

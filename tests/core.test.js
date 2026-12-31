@@ -20,6 +20,7 @@ import { parseBanCsv, parseLotsCsv, rankFnoMovers } from '../server/fnoService.j
 import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { KiteMcpClient } from '../server/kiteMcpClient.js';
 import { resolveActiveFutureContract, analyzeFuturesOrderFlow, isFuturesContractExpired } from '../server/futuresService.js';
+import { sanitizeYahooCandles } from '../server/index.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -559,4 +560,20 @@ test('resolveActiveFutureContract invalidates cache at 15:30 IST close and drops
   const afterClose = await resolveActiveFutureContract('SENSEX', mockCall, false, new Date('2026-12-31T15:31:00+05:30'));
   assert.equal(afterClose.data.id, 'BFO:SENSEX27JANFUT');
   assert.equal(afterClose.data.availableContracts.some((c) => c.id === 'BFO:SENSEX26DECFUT'), false);
+});
+
+test('sanitizeYahooCandles removes isolated BSE SENSEX bad-tick plunges without touching normal bars', () => {
+  const raw = [
+    { time: 1000, open: 82080, high: 82120, low: 82070, close: 82110, volume: 0 },
+    { time: 1300, open: 82110, high: 82140, low: 82100, close: 82130, volume: 0 },
+    { time: 1600, open: 81560, high: 82120, low: 81560, close: 82110, volume: 0 }, // Yahoo ^BSESN glitch!
+    { time: 1900, open: 82115, high: 82115, low: 82115, close: 82115, volume: 0 },
+  ];
+  const cleaned = sanitizeYahooCandles(raw);
+  assert.equal(cleaned[2].open, 82130);
+  assert.equal(cleaned[2].low, 82110);
+  assert.equal(cleaned[2].close, 82110);
+  // Normal bars stay untouched
+  assert.equal(cleaned[1].high, 82140);
+  assert.equal(cleaned[1].low, 82100);
 });

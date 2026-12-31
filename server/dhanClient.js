@@ -348,15 +348,23 @@ export class DhanClient {
       throw new Error(`Could not resolve active expiry from DhanHQ for ${symbol}.`);
     }
 
-    const res = await fetch(`${DHAN_BASE}/optionchain`, {
-      method: 'POST',
-      headers: this.getHeaders(),
-      body: JSON.stringify({
-        UnderlyingScrip: mapping.scrip,
-        UnderlyingSeg: mapping.seg,
-        Expiry: targetExpiry,
-      }),
-    });
+    const ocCtrl = new AbortController();
+    const ocTimer = setTimeout(() => ocCtrl.abort(), 10_000);
+    let res;
+    try {
+      res = await fetch(`${DHAN_BASE}/optionchain`, {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          UnderlyingScrip: mapping.scrip,
+          UnderlyingSeg: mapping.seg,
+          Expiry: targetExpiry,
+        }),
+        signal: ocCtrl.signal,
+      });
+    } finally {
+      clearTimeout(ocTimer);
+    }
 
     if (res.status === 401) {
       const b = await res.json().catch(() => ({}));
@@ -372,6 +380,139 @@ export class DhanClient {
       symbol: symbol.toUpperCase(),
       expiry: targetExpiry,
       raw: json,
+    };
+  }
+
+  /**
+   * Fetches real exchange intraday OHLCV candles directly from DhanHQ v2 (`POST /v2/charts/intraday`)
+   * so Dhan mode never depends on glitchy Yahoo Finance ^BSESN candles.
+   */
+  async getIntradayChart(symbol = 'NIFTY', tf = '5m') {
+    if (!this.isConfigured()) {
+      throw new Error('Dhan Data API is not configured.');
+    }
+    const upperSym = String(symbol || 'NIFTY').toUpperCase().trim();
+    const mapping = DHAN_SECURITY_MAP[upperSym];
+    if (!mapping) {
+      throw new Error(`No Dhan intraday securityId mapped for ${upperSym}.`);
+    }
+
+    const intervalMap = {
+      '1m': { interval: '1', days: 4, group: 1 },
+      '3m': { interval: '1', days: 4, group: 3 },
+      '5m': { interval: '5', days: 5, group: 1 },
+      '15m': { interval: '15', days: 7, group: 1 },
+      '1h': { interval: '60', days: 14, group: 1 },
+    };
+    const cfg = intervalMap[tf] || intervalMap['5m'];
+    const now = new Date();
+    const from = new Date(now.getTime() - cfg.days * 86400_000);
+    const toIstYmd = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    let res;
+    try {
+      res = await fetch(`${DHAN_BASE}/charts/intraday`, {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          securityId: String(mapping.scrip),
+          exchangeSegment: mapping.seg,
+          instrument: mapping.seg === 'IDX_I' ? 'INDEX' : 'EQUITY',
+          interval: cfg.interval,
+          oi: false,
+          fromDate: `${toIstYmd(from)} 09:00:00`,
+          toDate: `${toIstYmd(now)} 15:35:00`,
+        }),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status === 401) {
+      const b = await res.json().catch(() => ({}));
+      throw new Error(this.diagnose401(b));
+    }
+    if (!res.ok) {
+      throw new Error(`DhanHQ intraday chart HTTP ${res.status}`);
+    }
+
+    const json = await res.json();
+    const d = json?.data || json || {};
+    const times = d.timestamp || d.start_Time || [];
+    const opens = d.open || [];
+    const highs = d.high || [];
+    const lows = d.low || [];
+    const closes = d.close || [];
+    const volumes = d.volume || [];
+
+    const raw = [];
+    for (let i = 0; i < times.length; i++) {
+      const t = Number(times[i]);
+      const o = Number(opens[i]);
+      const h = Number(highs[i]);
+      const l = Number(lows[i]);
+      const c = Number(closes[i]);
+      if (!Number.isFinite(t) || !(c > 0)) continue;
+      raw.push({
+        time: t > 1e12 ? Math.floor(t / 1000) : Math.floor(t),
+        open: Number((Number.isFinite(o) && o > 0 ? o : c).toFixed(2)),
+        high: Number((Number.isFinite(h) && h > 0 ? h : c).toFixed(2)),
+        low: Number((Number.isFinite(l) && l > 0 ? l : c).toFixed(2)),
+        close: Number(c.toFixed(2)),
+        volume: Math.max(0, Number(volumes[i] || 0)),
+      });
+    }
+
+    raw.sort((a, b) => a.time - b.time);
+
+    // Aggregate 1m -> 3m when requested
+    let candles = raw;
+    if (cfg.group > 1 && raw.length) {
+      const grouped = [];
+      for (let i = 0; i < raw.length; i += cfg.group) {
+        const chunk = raw.slice(i, i + cfg.group);
+        if (!chunk.length) continue;
+        grouped.push({
+          time: chunk[0].time,
+          open: chunk[0].open,
+          high: Math.max(...chunk.map((x) => x.high)),
+          low: Math.min(...chunk.map((x) => x.low)),
+          close: chunk[chunk.length - 1].close,
+          volume: chunk.reduce((s, x) => s + x.volume, 0),
+        });
+      }
+      candles = grouped;
+    }
+
+    if (!candles.length) {
+      throw new Error(`DhanHQ returned no intraday candles for ${upperSym}.`);
+    }
+
+    const latestIstDate = new Date(candles[candles.length - 1].time * 1000).toLocaleDateString('en-CA', {
+      timeZone: 'Asia/Kolkata',
+    });
+    const prevDayBars = candles.filter(
+      (c) => new Date(c.time * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) < latestIstDate
+    );
+    const sliced = candles.slice(-140);
+    const spot = sliced[sliced.length - 1].close;
+    const prevClose = prevDayBars.length ? prevDayBars[prevDayBars.length - 1].close : sliced[0].open;
+
+    return {
+      ok: true,
+      source: 'dhan-data-api',
+      symbol: upperSym,
+      ticker: upperSym,
+      tf,
+      spot,
+      prevClose,
+      currency: 'INR',
+      exchangeName: upperSym === 'SENSEX' ? 'BSE' : 'NSE',
+      candles: sliced,
+      fetchedAt: new Date().toISOString(),
     };
   }
 

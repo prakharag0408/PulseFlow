@@ -87,6 +87,46 @@ function aggregateCandles(candles, group) {
   return out;
 }
 
+/**
+ * Strips Yahoo Finance ^BSESN bad-tick glitch candles (where open/low suddenly snaps ~0.5%+
+ * down to the day's opening print while close stays normal right next to adjacent candles).
+ */
+export function sanitizeYahooCandles(candles) {
+  if (!Array.isArray(candles) || candles.length < 3) return candles || [];
+  return candles.map((c, i, arr) => {
+    const win = [];
+    for (let j = Math.max(0, i - 3); j <= Math.min(arr.length - 1, i + 3); j++) {
+      if (j !== i && arr[j].close > 0) win.push(arr[j].close);
+    }
+    if (!win.length) return c;
+    win.sort((a, b) => a - b);
+    const ref = win[Math.floor(win.length / 2)];
+    const maxSpike = ref * 0.0045; // 0.45% single-bar glitch threshold against neighboring closes
+    let { open, high, low, close } = c;
+    if (Math.abs(close - ref) > maxSpike && i > 0) {
+      close = arr[i - 1].close;
+    }
+    if (Math.abs(open - close) > maxSpike && Math.abs(open - ref) > maxSpike) {
+      open = i > 0 ? arr[i - 1].close : close;
+    }
+    const bodyHi = Math.max(open, close);
+    const bodyLo = Math.min(open, close);
+    if (bodyLo - low > maxSpike && ref - low > maxSpike) {
+      low = bodyLo;
+    }
+    if (high - bodyHi > maxSpike && high - ref > maxSpike) {
+      high = bodyHi;
+    }
+    return {
+      ...c,
+      open: Number(open.toFixed(2)),
+      high: Number(Math.max(high, open, close).toFixed(2)),
+      low: Number(Math.min(low, open, close).toFixed(2)),
+      close: Number(close.toFixed(2)),
+    };
+  });
+}
+
 export function createBridgeApp(port = 8787) {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
@@ -377,7 +417,7 @@ export function createBridgeApp(port = 8787) {
         });
       }
 
-      const candles = aggregateCandles(raw, group).slice(-140);
+      const candles = sanitizeYahooCandles(aggregateCandles(raw, group).slice(-140));
       const spot = Number((meta.regularMarketPrice || candles[candles.length - 1]?.close || 0).toFixed(2));
       const prevClose = Number((meta.chartPreviousClose || meta.previousClose || spot).toFixed(2));
 
@@ -478,6 +518,34 @@ export function createBridgeApp(port = 8787) {
 
   app.post('/api/dhan/renew', async (_req, res) => {
     res.json(await dhanClient.renewToken());
+  });
+
+  app.get('/api/dhan/chart', async (req, res) => {
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) {
+      return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    }
+    const tf = String(req.query.tf || '5m');
+    const cacheKey = `dhan:${symbol}:${tf}`;
+    const cached = chartCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 5000) {
+      return res.json(cached.payload);
+    }
+    try {
+      const payload = await dhanClient.getIntradayChart(symbol, tf);
+      chartCache.set(cacheKey, { ts: Date.now(), payload });
+      chartCache.set(`${symbol}:${tf}`, { ts: Date.now(), payload });
+      pruneChartCache();
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        source: 'dhan-data-api',
+        symbol,
+        tf,
+        error: err instanceof Error ? err.message : 'Dhan intraday chart fetch failed',
+      });
+    }
   });
 
   app.get('/api/dhan/option-chain', async (req, res) => {
