@@ -127,12 +127,15 @@ const activeFutureCache = new Map();
  */
 export async function resolveActiveFutureContract(symbol, callMarket, forceRefresh = false) {
   const sym = String(symbol || 'NIFTY').toUpperCase().trim();
+  const nowIst = fmtISTDate(new Date());
+  const todayIst = nowIst.slice(0, 10);
   const cached = !forceRefresh ? activeFutureCache.get(sym) : null;
   if (cached && Date.now() - cached.ts < 5 * 60_000) {
-    // Invalidate pre-09:15 cache entries once market opens at 09:15:00 IST
-    const nowIst = fmtISTDate(new Date());
-    const todayOpenMs = Date.parse(`${nowIst.slice(0, 10)}T09:15:00+05:30`);
-    if (!(Number.isFinite(todayOpenMs) && Date.now() >= todayOpenMs && cached.ts < todayOpenMs)) {
+    // Auto-invalidate across IST date change (monthly expiry rollover) or 09:15:00 IST market open
+    const todayOpenMs = Date.parse(`${todayIst}T09:15:00+05:30`);
+    const sameIstDay = cached.istDate === todayIst;
+    const crossedOpen = Number.isFinite(todayOpenMs) && Date.now() >= todayOpenMs && cached.ts < todayOpenMs;
+    if (sameIstDay && !crossedOpen) {
       return cached;
     }
     activeFutureCache.delete(sym);
@@ -142,7 +145,9 @@ export async function resolveActiveFutureContract(symbol, callMarket, forceRefre
   const futExch = isMcx ? 'MCX' : sym === 'SENSEX' ? 'BFO' : 'NFO';
   const spotId = isMcx ? null : SPOT_IDS[sym] || `NSE:${sym}`;
 
-  const months = getCandidateMonthCodes(new Date(), isMcx ? 4 : 3);
+  // Query 5 months for NSE/BSE (so even on the last day of an expired month, all 3 active contracts JAN/FEB/MAR are found)
+  // and 8 months for MCX commodities (captures all listed active monthly contracts automatically)
+  const months = getCandidateMonthCodes(new Date(), isMcx ? 8 : 5);
   const candidates = months.map((m) => ({ ...m, id: `${futExch}:${sym}${m.code}FUT` }));
   const reqInstruments = [...candidates.map((c) => c.id), ...(spotId ? [spotId] : [])];
 
@@ -154,6 +159,7 @@ export async function resolveActiveFutureContract(symbol, callMarket, forceRefre
   let bestScore = -1;
   for (const cand of candidates) {
     const q = quotes[cand.id];
+    // Expired contracts disappear from Kite quote or have no live last_price -> auto-dropped on rollover
     if (!q || !(num(q.last_price) > 0)) continue;
     const item = {
       ...cand,
@@ -175,18 +181,19 @@ export async function resolveActiveFutureContract(symbol, callMarket, forceRefre
     throw new Error(`No active ${futExch} Futures contract found for ${sym}.`);
   }
 
-  const availableContracts = available.map((a) => ({
+  const availableContracts = available.map((a, idx) => ({
     id: a.id,
     code: a.code,
     label: a.label,
     shortLabel: a.shortLabel,
     expiryIso: a.isoApprox,
+    tier: idx === 0 ? 'NEAR' : idx === 1 ? 'NEXT' : 'FAR',
     oi: Math.round(num(a.quote?.oi)),
     volume: Math.round(num(a.quote?.volume)),
     lastPrice: Number(num(a.quote?.last_price).toFixed(2)),
   }));
 
-  const entry = { ts: Date.now(), data: { ...best, available, availableContracts } };
+  const entry = { ts: Date.now(), istDate: todayIst, data: { ...best, available, availableContracts } };
   activeFutureCache.set(sym, entry);
   if (activeFutureCache.size > 80) {
     const oldest = activeFutureCache.keys().next().value;

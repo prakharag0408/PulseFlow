@@ -241,6 +241,7 @@ export interface FuturesContractOption {
   label: string;
   shortLabel: string;
   expiryIso: string;
+  tier?: 'NEAR' | 'NEXT' | 'FAR';
   oi: number;
   volume: number;
   lastPrice: number;

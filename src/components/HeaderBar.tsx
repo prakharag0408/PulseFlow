@@ -488,7 +488,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                             }`}
                           >
                             <div>
-                              <div className="font-bold">{c.label}</div>
+                              <div className="flex items-center gap-1.5 font-bold">
+                                <span>{c.label}</span>
+                                {c.tier && (
+                                  <span className="rounded bg-[#1a2534] px-1 py-px text-[8px] text-cyan-300">
+                                    {c.tier}
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[9px] text-slate-400">
                                 OI {c.oi >= 100000 ? `${(c.oi / 100000).toFixed(1)}L` : c.oi >= 1000 ? `${(c.oi / 1000).toFixed(1)}k` : c.oi}
                               </div>
