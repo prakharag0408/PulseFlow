@@ -374,6 +374,18 @@ test('evaluateToolCapabilities detects portfolio-only Sharekhan tools and Univer
   assert.equal(rejected, true);
   assert.equal(client.pending.size, 0);
   assert.equal(client.initPromise, null);
+
+  // Stale unpinned Groww stdio override saved in v1.7.2 must auto-fall back to pinned official remote-http config
+  client.customConfigs.groww = {
+    transport: 'stdio',
+    url: '',
+    command: 'npx mcp-remote https://mcp.groww.in/mcp --debug 52155',
+    authHeader: '',
+  };
+  const eff = client.getEffectiveConfig('groww');
+  assert.equal(eff.transport, 'remote-http');
+  assert.equal(eff.url, 'https://mcp.groww.in/mcp');
+  assert.equal(eff.hasOverride, false);
 });
 
 test('fetchMcxOptionChain handles futures-only COPPER and avoids midpoint ChgOI sign flipping', async () => {

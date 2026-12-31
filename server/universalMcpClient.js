@@ -98,6 +98,16 @@ export class UniversalMcpClient {
         }
         if (raw?.customConfigs && typeof raw.customConfigs === 'object') {
           this.customConfigs = raw.customConfigs;
+          // Clean up stale unpinned official overrides on startup (e.g. old Groww stdio entry)
+          let cleaned = false;
+          for (const [id] of Object.entries(this.customConfigs)) {
+            const eff = this.getEffectiveConfig(id);
+            if (eff && eff.broker.mcpRemotePkg && !eff.hasOverride) {
+              delete this.customConfigs[id];
+              cleaned = true;
+            }
+          }
+          if (cleaned) this.saveConfig();
         }
       }
     } catch {
@@ -135,16 +145,31 @@ export class UniversalMcpClient {
     const spec = findBrokerMcp(brokerId);
     if (!spec) return null;
     const saved = this.customConfigs[brokerId] || {};
-    const transport = saved.transport || spec.transport || 'remote-http';
-    const url = saved.url || spec.defaultUrl || '';
-    const command = saved.command || spec.defaultCommand || '';
-    const authHeader = saved.authHeader || '';
-    return { broker: spec, transport, url, command, hasAuthHeader: Boolean(authHeader), authHeader };
+    // Auto-ignore stale unpinned `npx mcp-remote <defaultUrl>` overrides saved before v1.7.3 so official mcpRemotePkg pins (e.g. Groww) always apply
+    const isStaleOfficialOverride =
+      Boolean(spec.mcpRemotePkg && spec.defaultUrl && saved.transport === 'stdio') &&
+      new RegExp(`^npx(\\.cmd)?\\s+(-y\\s+)?mcp-remote\\s+${spec.defaultUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'i').test(
+        String(saved.command || '').trim()
+      );
+    const activeSaved = isStaleOfficialOverride ? {} : saved;
+    const transport = activeSaved.transport || spec.transport || 'remote-http';
+    const url = activeSaved.url || spec.defaultUrl || '';
+    const command = activeSaved.command || spec.defaultCommand || '';
+    const authHeader = activeSaved.authHeader || '';
+    return {
+      broker: spec,
+      transport,
+      url,
+      command,
+      hasAuthHeader: Boolean(authHeader),
+      authHeader,
+      hasOverride: !isStaleOfficialOverride && Boolean(saved.url || saved.command),
+    };
   }
 
   listBrokers() {
     return BROKER_MCPS.map((b) => {
-      const saved = this.customConfigs[b.id] || {};
+      const eff = this.getEffectiveConfig(b.id);
       return {
         id: b.id,
         name: b.name,
@@ -154,11 +179,12 @@ export class UniversalMcpClient {
         builtin: b.builtin,
         supportsMCX: b.supportsMCX,
         supportsOptions: b.supportsOptions,
-        transport: saved.transport || b.transport,
+        transport: eff.transport,
         authGroup: b.authGroup || null,
-        url: saved.url || b.defaultUrl || '',
-        command: saved.command || b.defaultCommand || '',
-        hasAuthHeader: Boolean(saved.authHeader),
+        url: eff.url,
+        command: eff.command,
+        hasAuthHeader: eff.hasAuthHeader,
+        hasOverride: eff.hasOverride,
         docsUrl: b.docsUrl,
         note: b.note,
       };
@@ -169,7 +195,9 @@ export class UniversalMcpClient {
     const spec = findBrokerMcp(brokerId);
     if (!spec) return { ok: false, error: `Unknown broker MCP: ${brokerId}` };
 
-    if (overrideConfig && !spec.builtin) {
+    if (overrideConfig && overrideConfig.resetDefault) {
+      delete this.customConfigs[brokerId];
+    } else if (overrideConfig && !spec.builtin) {
       const checked = validateMcpConfig({
         transport: overrideConfig.transport || spec.transport,
         url: overrideConfig.url ?? spec.defaultUrl,

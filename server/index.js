@@ -309,9 +309,10 @@ export function createBridgeApp(port = 8787) {
   });
 
   app.post('/api/mcp/select', (req, res) => {
-    const { brokerId, transport, url, command, authHeader } = req.body || {};
-    const override =
-      url !== undefined || command !== undefined || transport !== undefined || authHeader !== undefined
+    const { brokerId, transport, url, command, authHeader, resetDefault } = req.body || {};
+    const override = resetDefault
+      ? { resetDefault: true }
+      : url !== undefined || command !== undefined || transport !== undefined || authHeader !== undefined
         ? { transport, url, command, authHeader }
         : null;
     const out = universalMcpClient.selectBroker(String(brokerId || 'zerodha-kite'), override);

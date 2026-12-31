@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.7.4',
+    date: '31 Dec 2026',
+    highlights: [
+      'FIXED GROWW MCP STALE OVERRIDE: automatically clears any saved pre-v1.7.3 unpinned `npx mcp-remote https://mcp.groww.in/mcp` command in AppData so Groww always launches with the pinned mcp-remote@0.1.18 OAuth compatibility bridge',
+      'Added resetDefault support on /api/mcp/select for reverting overridden broker endpoints cleanly',
+    ],
+  },
+  {
     version: '1.7.3',
     date: '31 Dec 2026',
     highlights: [
