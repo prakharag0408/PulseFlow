@@ -9,6 +9,13 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.2.3',
+    date: '01 Jan 2027',
+    highlights: [
+      'FIXED DHAN POST-CLOSE SPOT prevClose RESET (+0.00%): when Dhan resets net_change = 0 and ohlc.close = last_price after 15:30 IST, getSpotAndVix() now falls back cleanly to the previous trading day\'s real closing bar so daily change, priceScore, and Main Trend stay identical to Kite MCP after market close',
+    ],
+  },
+  {
     version: '2.2.2',
     date: '01 Jan 2027',
     highlights: [

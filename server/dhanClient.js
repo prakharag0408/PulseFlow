@@ -582,6 +582,9 @@ export class DhanClient {
       let prevClose = rawClose;
       if (Number.isFinite(netChg) && netChg !== 0 && spot > 0) {
         prevClose = Number((spot - netChg).toFixed(2));
+      } else if (spot > 0 && Math.abs(spot - rawClose) < 1e-6) {
+        // After 15:30 IST Dhan resets net_change=0 and ohlc.close=last_price — let caller use previous trading day's chart close
+        prevClose = 0;
       }
 
       const data = { spot, prevClose: prevClose > 0 ? prevClose : 0, vix: this.vixCache.value || 0 };
