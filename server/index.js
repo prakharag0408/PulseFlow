@@ -571,6 +571,68 @@ export function createBridgeApp(port = 8787) {
         }
       }
       const data = await dhanClient.getOptionChain(symbol, expiry);
+      if (data.futuresOnly) {
+        const spot = Number(chartPayload?.spot || 0);
+        const prevClose = Number(chartPayload?.prevClose || spot);
+        return res.json({
+          ok: true,
+          source: 'dhan-data-api',
+          symbol,
+          expiry: '',
+          normalized: {
+            spot,
+            prevClose,
+            strikeStep: 10,
+            lotSize: lotSize || 1,
+            expiry: '',
+            pcr: 0,
+            totalCallOI: 0,
+            totalPutOI: 0,
+            maxPain: 0,
+            optionChain: [],
+            analytics: {
+              regime: 'BALANCED',
+              regimeSubtitle: 'futures-only MCX contract (no exchange options listed)',
+              biasScore: 0,
+              speedMultiple: 0,
+              normalBandPct: 0,
+              normalLotsApprox: 0,
+              callWriters: [],
+              putWriters: [],
+              callSummary: { entered: 0, trapped: 0, exited: 0 },
+              putSummary: { entered: 0, trapped: 0, exited: 0 },
+              trendMeter: {
+                mainTrend: 'NEUTRAL',
+                shortTrend: 'NEUTRAL',
+                mainScore: 0,
+                shortScore: 0,
+                mainPrevScore: 0,
+                shortPrevScore: 0,
+                callAction: 'CALL WRITING',
+                putAction: 'PUT WRITING',
+                callSpeed: 0,
+                putSpeed: 0,
+                speedDelta: 0,
+              },
+              baselines: [],
+              candles: (chartPayload?.candles || []).map((c) => ({
+                ...c,
+                label: new Date(c.time * 1000).toLocaleTimeString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                }),
+                ceOiFlow: 0,
+                peOiFlow: 0,
+                netOiFlow: 0,
+                deltaLots15m: 0,
+                deltaMultiple: 0,
+              })),
+            },
+          },
+        });
+      }
       const normalized = normalizeDhanOptionChain(data.raw, data.expiry, 15, {
         symbol,
         lotSize,
@@ -584,6 +646,29 @@ export function createBridgeApp(port = 8787) {
         source: 'dhan-data-api',
         symbol,
         error: err instanceof Error ? err.message : 'Dhan option chain fetch failed',
+      });
+    }
+  });
+
+  app.get('/api/dhan/futures', async (req, res) => {
+    const symbol = String(req.query.symbol || 'NIFTY').toUpperCase().trim();
+    if (!isValidSymbol(symbol)) {
+      return res.status(400).json({ ok: false, error: 'Invalid symbol format.' });
+    }
+    const tf = String(req.query.tf || '5m');
+    const lotSize = Number(req.query.lotSize || 0);
+    const rawContract = String(req.query.contract || '').toUpperCase().trim();
+    const contract = rawContract && /^(NFO|BFO|MCX):[A-Z0-9&-]{1,25}FUT$/.test(rawContract) ? rawContract : '';
+    try {
+      const normalized = await dhanClient.getFuturesOrderFlow(symbol, tf, lotSize, contract);
+      res.json({ ok: true, source: 'dhan-data-api', mode: 'FUTURES', symbol, normalized });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        source: 'dhan-data-api',
+        mode: 'FUTURES',
+        symbol,
+        error: err instanceof Error ? err.message : 'Dhan futures feed failed',
       });
     }
   });

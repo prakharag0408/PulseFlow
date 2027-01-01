@@ -165,7 +165,9 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
     setFeedback(null);
     try {
       const res = await onRenewDhan();
-      setFeedback({ ok: res.ok, text: res.message });
+      setFeedback({ ok: Boolean(res?.ok), text: res?.message || 'Token renewal response unavailable.' });
+    } catch (err) {
+      setFeedback({ ok: false, text: err instanceof Error ? err.message : 'Unable to reach bridge server.' });
     } finally {
       setRenewing(false);
     }
@@ -377,7 +379,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
                   onChange={(e) => setAutoRenew(e.target.checked)}
                   className="accent-emerald-500"
                 />
-                Auto-Renew token every 10h (`POST /v2/RenewToken`)
+                Auto-Renew token every 10h (`GET /v2/RenewToken`)
               </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
@@ -422,7 +424,7 @@ export const DataSourceModal: React.FC<DataSourceModalProps> = ({
               <ul className="mt-1 list-disc pl-4 space-y-0.5">
                 <li>Your 24h Access Token expired (or had extra spaces/quotes), or your Client ID doesn&apos;t match the token.</li>
                 <li>Dhan requires an active <strong>Data API</strong> subscription for <code>/v2/optionchain</code>.</li>
-                <li>To avoid regenerating every day, enable <strong>Auto-Renew every 10h</strong> above — it calls Dhan&apos;s official <code>POST /v2/RenewToken</code> before expiry.</li>
+                <li>To avoid regenerating every day, enable <strong>Auto-Renew every 10h</strong> above — it calls Dhan&apos;s official <code>GET /v2/RenewToken</code> before expiry.</li>
               </ul>
             </div>
           </div>

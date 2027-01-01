@@ -397,22 +397,24 @@ export function useMarketFeed(
       } | null = null;
       let futErr = '';
 
-      if (sourceMode === 'kite') {
+      if (sourceMode === 'kite' || sourceMode === 'dhan') {
+        const futBase = sourceMode === 'dhan' ? '/api/dhan/futures' : '/api/kite/futures';
+        const futLabel = sourceMode === 'dhan' ? 'Dhan Futures' : 'Kite Futures';
         try {
           const futQs = futuresContract ? `${qs}&contract=${encodeURIComponent(futuresContract)}` : qs;
-          const res = await fetch(`/api/kite/futures?${futQs}`, { signal: controller.signal });
+          const res = await fetch(`${futBase}?${futQs}`, { signal: controller.signal });
           const json = await res.json().catch(() => null);
           if (res.ok && json?.ok && json?.normalized) {
             futPayload = json.normalized;
           } else {
-            futErr = json?.error || `Kite Futures HTTP ${res.status}`;
+            futErr = json?.error || `${futLabel} HTTP ${res.status}`;
           }
         } catch (e) {
           if (controller.signal.aborted) return 'aborted' as const;
-          futErr = e instanceof Error ? e.message : 'Kite Futures unreachable';
+          futErr = e instanceof Error ? e.message : `${futLabel} unreachable`;
         }
       } else {
-        futErr = 'Live Futures Order Flow & 5-level DOM require Zerodha Kite MCP. Switch Data Feed to Kite MCP.';
+        futErr = 'Live Futures Order Flow & 5-level DOM require Zerodha Kite MCP or DhanHQ v2 Data API.';
       }
 
       if (seq !== reqSeqRef.current || controller.signal.aborted) return 'aborted' as const;
@@ -506,7 +508,7 @@ export function useMarketFeed(
           marketOpen: session.isOpen,
           historySessions: liveCandles.length > 0 ? Math.max(1, Math.round(liveCandles.length / 75)) : 1,
           lastUpdated: nowIST(),
-          sourceLabel: `LIVE · KITE FUTURES (${futPayload!.contractLabel})${closedSuffix}`,
+          sourceLabel: `LIVE · ${sourceMode === 'dhan' ? 'DHAN' : 'KITE'} FUTURES (${futPayload!.contractLabel})${closedSuffix}`,
           isLiveFeed: session.isOpen,
         };
       });
@@ -532,7 +534,7 @@ export function useMarketFeed(
           errorMsg = json?.error || `Kite MCP HTTP ${res.status}`;
         }
       } catch (e) {
-        if (controller.signal.aborted) return false;
+        if (controller.signal.aborted) return 'aborted' as const;
         errorMsg = e instanceof Error ? e.message : 'Kite MCP unreachable';
       }
 
@@ -545,31 +547,29 @@ export function useMarketFeed(
           .catch(() => null);
       }
     } else {
-      // Strictly honor the user's selected data source for BOTH indices and stocks (never mix Yahoo into Dhan mode!).
-      if (info.exchange !== 'MCX') {
-        if (sourceMode === 'dhan') {
-          chartRes = await fetch(`/api/dhan/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
-            signal: controller.signal,
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
-        } else {
-          chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
-            signal: controller.signal,
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
-        }
+      // Strictly honor the user's selected data source across Indices, ALL F&O Stocks, AND MCX Commodities!
+      if (sourceMode === 'dhan') {
+        chartRes = await fetch(`/api/dhan/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+          signal: controller.signal,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+      } else if (info.exchange !== 'MCX') {
+        chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
+          signal: controller.signal,
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
       }
 
-      if (controller.signal.aborted) return false;
+      if (controller.signal.aborted) return 'aborted' as const;
 
       const ocEndpoint =
         sourceMode === 'dhan' ? `/api/dhan/option-chain?${qs}` : `/api/nse/option-chain?${qs}`;
       try {
         const res = await fetch(ocEndpoint, { signal: controller.signal });
         const json = await res.json().catch(() => null);
-        if (res.ok && json?.ok && json?.normalized?.optionChain?.length) {
+        if (res.ok && json?.ok && json?.normalized) {
           ocData = {
             ...json.normalized,
             source: sourceMode === 'dhan' ? 'LIVE · DHAN v2' : 'LIVE · NSE MCP',
@@ -578,12 +578,12 @@ export function useMarketFeed(
           errorMsg = json?.error || `${sourceMode.toUpperCase()} option chain unavailable`;
         }
       } catch (e) {
-        if (controller.signal.aborted) return false;
+        if (controller.signal.aborted) return 'aborted' as const;
         errorMsg = e instanceof Error ? e.message : 'Feed request failed';
       }
     }
 
-    if (seq !== reqSeqRef.current || controller.signal.aborted) return false;
+    if (seq !== reqSeqRef.current || controller.signal.aborted) return 'aborted' as const;
 
     const session = getMarketSessionStatus(info.exchange);
 
@@ -1024,7 +1024,7 @@ export function useMarketFeed(
 
   const renewDhanToken = useCallback(async () => {
     const res = await fetch('/api/dhan/renew', { method: 'POST' });
-    const json = await res.json();
+    const json = await res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
     if (json?.status) setDhanStatus(json.status);
     return json;
   }, []);

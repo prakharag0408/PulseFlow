@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.2.0',
+    date: '01 Jan 2027',
+    highlights: [
+      'AUTOMATIC MCX COMMODITIES ON DHANHQ v2 (ZERO MANUAL ENV IDS): CRUDEOIL, GOLD, SILVER, NATURALGAS, COPPER, ZINC, ALUMINIUM & LEAD now auto-resolve their active front-month security IDs directly from Dhan\'s scrip master CSV with IST 23:30 rollover and 23:35 MCX chart windows (no more DHAN_MCX_*_ID error)',
+      'FULL FUTURES & ORDER FLOW MODE ON DHANHQ v2: switching to FUTURES while on Dhan Data API now streams real Dhan 5-level DOM (Bid/Ask depth), VWAP, Futures Basis, CVD, and all active NEAR/NEXT/FAR expiry contracts via /v2/marketfeed/quote + /v2/charts/intraday',
+      'FIXED ALL DHANHQ v2 API EDGE CASES: fixed NSE stock options UnderlyingSeg (NSE_EQ instead of NSE_FNO), fixed 1-click Token Renewal (GET /v2/RenewToken instead of POST), added global serialized rate-limit queues (3.5s option-chain / 1.1s quotes + 30s 429 cache fallback), fixed post-close +0.00% F&O movers using net_change, fixed hyphenated futures symbols (BAJAJ-AUTO, NAM-INDIA), and hardened NaN/blank Greeks & previous_oi parsing',
+    ],
+  },
+  {
     version: '2.1.0',
     date: '01 Jan 2027',
     highlights: [

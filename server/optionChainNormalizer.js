@@ -182,6 +182,17 @@ export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15
   let atmStrike = strikes[0].strike;
   let minDiff = Infinity;
 
+  const safeNum = (v, fallback = 0) => {
+    if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const optGreek = (v, digits) => {
+    if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? Number(n.toFixed(digits)) : undefined;
+  };
+
   const rawRows = strikes.map(({ strike, node }) => {
     const diff = Math.abs(strike - spot);
     if (diff < minDiff) {
@@ -191,19 +202,19 @@ export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15
 
     const ce = node?.ce || {};
     const pe = node?.pe || {};
-    const callOI = Number(ce.oi || 0);
-    const putOI = Number(pe.oi || 0);
-    const callPrevOI = Number(ce.previous_oi ?? callOI);
-    const putPrevOI = Number(pe.previous_oi ?? putOI);
+    const callOI = safeNum(ce.oi, 0);
+    const putOI = safeNum(pe.oi, 0);
+    const callPrevOI = safeNum(ce.previous_oi, callOI);
+    const putPrevOI = safeNum(pe.previous_oi, putOI);
     const callChgOI = callOI - callPrevOI;
     const putChgOI = putOI - putPrevOI;
     totalCallOI += callOI;
     totalPutOI += putOI;
 
-    const callLTP = Number(Number(ce.last_price || 0).toFixed(2));
-    const putLTP = Number(Number(pe.last_price || 0).toFixed(2));
-    const callPrevPx = Number(ce.previous_close_price || callLTP);
-    const putPrevPx = Number(pe.previous_close_price || putLTP);
+    const callLTP = Number(safeNum(ce.last_price, 0).toFixed(2));
+    const putLTP = Number(safeNum(pe.last_price, 0).toFixed(2));
+    const callPrevPx = safeNum(ce.previous_close_price, callLTP) || callLTP;
+    const putPrevPx = safeNum(pe.previous_close_price, putLTP) || putLTP;
     const ceG = ce.greeks || {};
     const peG = pe.greeks || {};
 
@@ -213,26 +224,26 @@ export function normalizeDhanOptionChain(dhanJson, expiry = '', strikeCount = 15
       isMaxPain: false,
       callOI,
       callChgOI,
-      callVol: Number(ce.volume || 0),
-      callIV: Number(ce.implied_volatility || 0),
+      callVol: safeNum(ce.volume, 0),
+      callIV: safeNum(ce.implied_volatility, 0),
       callLTP,
       callOpen: callPrevPx,
       callPriceChg: callLTP - callPrevPx,
-      callDelta: ceG.delta !== undefined ? Number(Number(ceG.delta).toFixed(2)) : undefined,
-      callGamma: ceG.gamma !== undefined ? Number(Number(ceG.gamma).toFixed(5)) : undefined,
-      callTheta: ceG.theta !== undefined ? Number(Number(ceG.theta).toFixed(2)) : undefined,
-      callVega: ceG.vega !== undefined ? Number(Number(ceG.vega).toFixed(2)) : undefined,
+      callDelta: optGreek(ceG.delta, 2),
+      callGamma: optGreek(ceG.gamma, 5),
+      callTheta: optGreek(ceG.theta, 2),
+      callVega: optGreek(ceG.vega, 2),
       putLTP,
       putOpen: putPrevPx,
       putPriceChg: putLTP - putPrevPx,
-      putIV: Number(pe.implied_volatility || 0),
-      putVol: Number(pe.volume || 0),
+      putIV: safeNum(pe.implied_volatility, 0),
+      putVol: safeNum(pe.volume, 0),
       putChgOI,
       putOI,
-      putDelta: peG.delta !== undefined ? Number(Number(peG.delta).toFixed(2)) : undefined,
-      putGamma: peG.gamma !== undefined ? Number(Number(peG.gamma).toFixed(5)) : undefined,
-      putTheta: peG.theta !== undefined ? Number(Number(peG.theta).toFixed(2)) : undefined,
-      putVega: peG.vega !== undefined ? Number(Number(peG.vega).toFixed(2)) : undefined,
+      putDelta: optGreek(peG.delta, 2),
+      putGamma: optGreek(peG.gamma, 5),
+      putTheta: optGreek(peG.theta, 2),
+      putVega: optGreek(peG.vega, 2),
       strikePCR: Number((putOI / Math.max(1, callOI)).toFixed(2)),
     };
   });

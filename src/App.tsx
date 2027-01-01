@@ -51,7 +51,7 @@ export default function App() {
   const [mcxOpenTrigger, setMcxOpenTrigger] = useState(0);
   const [showGreeks, setShowGreeks] = useState(true);
   const [writerTab, setWriterTab] = useState<'CALL' | 'PUT' | 'BOTH'>('BOTH');
-  const [appVersion, setAppVersion] = useState('2.1.0');
+  const [appVersion, setAppVersion] = useState('2.2.0');
   const [prevVersion, setPrevVersion] = useState<string | null>(null);
 
   // Auto-show "What's New" patch notes popup on first launch after an update

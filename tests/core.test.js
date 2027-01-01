@@ -21,7 +21,7 @@ import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { KiteMcpClient } from '../server/kiteMcpClient.js';
 import { resolveActiveFutureContract, analyzeFuturesOrderFlow, isFuturesContractExpired } from '../server/futuresService.js';
 import { sanitizeYahooCandles } from '../server/index.js';
-import { pickActiveDhanExpiry, parseDhanEquityScripCsv } from '../server/dhanClient.js';
+import { pickActiveDhanExpiry, parseDhanEquityScripCsv, parseDhanScripMasterCsv, DhanClient } from '../server/dhanClient.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -618,7 +618,7 @@ test('analyzeMarketFlow keeps Trend Meter speed, OI Flow & chart signals active 
   assert.ok(flow.candles.some((c) => Boolean(c.signalTag)), 'Chart signals must remain active in Dhan/NSE snapshot mode');
 });
 
-test('analyzeMarketFlow keeps real multi-day 5m OI data & non-zero signal metrics on past days (never 0/0/0 placeholders)', () => {
+test('analyzeMarketFlow keeps real multi-day 5m OI data & non-zero signal metrics on past days (never 0/0/0 placeholders)', async () => {
   const prevDay = Math.floor(Date.parse('2026-12-31T10:00:00+05:30') / 1000);
   const today = Math.floor(Date.parse('2027-01-01T09:15:00+05:30') / 1000);
   const ceAllBars = [
@@ -666,14 +666,61 @@ test('analyzeMarketFlow keeps real multi-day 5m OI data & non-zero signal metric
     'Past-day signals must carry real non-zero OI metrics (never 0/0/0)'
   );
 
-  // Verify Dhan equity scrip master CSV parser resolves NSE EQ stocks cleanly
+  // Verify Dhan full scrip master CSV parser resolves NSE EQ, NFO/BFO Futures & MCX Commodities
   const sampleCsv = [
     'SEM_EXM_EXCH_ID,SEM_SEGMENT,SEM_SMST_SECURITY_ID,SEM_INSTRUMENT_NAME,SEM_EXPIRY_CODE,SEM_TRADING_SYMBOL,SEM_LOT_UNITS,SEM_CUSTOM_SYMBOL,SEM_EXPIRY_DATE,SEM_STRIKE_PRICE,SEM_OPTION_TYPE,SEM_TICK_SIZE,SEM_EXPIRY_FLAG,SEM_EXCH_INSTRUMENT_TYPE,SEM_SERIES,SM_SYMBOL_NAME',
     'NSE,E,2885,EQUITY,0,RELIANCE,1.0,RELIANCE,,0,,0.05,,ES,EQ,RELIANCE INDUSTRIES',
     'NSE,E,3045,EQUITY,0,SBIN,1.0,SBIN,,0,,0.05,,ES,EQ,STATE BANK OF INDIA',
-    'BSE,E,500325,EQUITY,0,RELIANCE,1.0,RELIANCE,,0,,0.05,,ES,A,RELIANCE',
+    'MCX,M,580377,FUTCOM,0,CRUDEOIL-19Jan2027-FUT,1.0,CRUDEOIL JAN FUT,2027-01-19 23:30:00,0.00000,XX,100.0000,M,FUTCOM,2,CRUDEOIL',
+    'NSE,D,54749,FUTIDX,0,NIFTY-Jan2027-FUT,65.0,NIFTY JAN FUT,2027-01-25 14:30:00,-0.01000,XX,10.0000,M,FUT,,',
+    'NSE,D,55999,FUTSTK,0,BAJAJ-AUTO-Jan2027-FUT,75.0,BAJAJ-AUTO JAN FUT,2027-01-25 14:30:00,-0.01000,XX,10.0000,M,FUT,,',
+    'BSE,D,1172959,FUTIDX,0,SENSEX-Jan2027-FUT,25.0,SENSEX JAN  FUT,2027-01-28 15:30:00,0.00000,,5.0000,M,FUTIDX,,BSXFUT',
+    'BSE,D,999999,FUTSTK,0,RELIANCE-Jan2027-FUT,500.0,RELIANCE JAN FUT,2027-01-28 15:30:00,0.00000,,5.0000,M,FUTSTK,,',
   ].join('\n');
   const eqMap = parseDhanEquityScripCsv(sampleCsv);
   assert.equal(eqMap.get('RELIANCE'), 2885);
   assert.equal(eqMap.get('SBIN'), 3045);
+
+  const parsed = parseDhanScripMasterCsv(sampleCsv);
+  assert.equal(parsed.futuresMap.get('CRUDEOIL')[0].scrip, 580377);
+  assert.equal(parsed.futuresMap.get('CRUDEOIL')[0].seg, 'MCX_COMM');
+  assert.equal(parsed.futuresMap.get('CRUDEOIL')[0].lotSize, 100);
+  assert.equal(parsed.futuresMap.get('NIFTY')[0].scrip, 54749);
+  assert.equal(parsed.futuresMap.get('BAJAJ-AUTO')[0].scrip, 55999);
+  assert.equal(parsed.futuresMap.get('SENSEX')[0].seg, 'BSE_FNO');
+  assert.equal(parsed.futuresMap.has('RELIANCE'), false, 'BSE FUTSTK must not pollute NSE_FNO futures map');
+
+  // Verify DhanClient.resolveSecurity uses NSE_EQ for stock options & auto-resolves MCX without env vars
+  const dc = new DhanClient();
+  dc.equityScripMap = parsed.equityMap;
+  dc.futuresScripMap = parsed.futuresMap;
+  dc.scripLoadedAt = Date.now();
+  const relSec = await dc.resolveSecurity('RELIANCE');
+  assert.equal(relSec.scrip, 2885);
+  assert.equal(relSec.ocSeg, 'NSE_EQ');
+  const crudeSec = await dc.resolveSecurity('CRUDEOIL');
+  assert.equal(crudeSec.scrip, 580377);
+  assert.equal(crudeSec.ocSeg, 'MCX_COMM');
+  assert.match(dc.diagnoseError(429, { errorCode: 'RL001' }, 'DhanHQ marketfeed'), /rate limit/i);
+  assert.match(dc.diagnoseError(400, { errorCode: '806' }), /subscription required/i);
+
+  // Verify normalizeDhanOptionChain does not produce NaN or fake chgOI when previous_oi is "" or greeks are null
+  const safeDhan = normalizeDhanOptionChain(
+    {
+      data: {
+        last_price: 25000,
+        oc: {
+          '25000': {
+            ce: { oi: 100000, previous_oi: '', last_price: 120, greeks: { delta: null, theta: 'NaN' } },
+            pe: { oi: 120000, previous_oi: 100000, last_price: 110, greeks: { delta: -0.48 } },
+          },
+        },
+      },
+    },
+    '2027-01-25',
+    15
+  );
+  assert.equal(safeDhan.optionChain[0].callChgOI, 0);
+  assert.ok(Number.isFinite(safeDhan.optionChain[0].callDelta));
+  assert.ok(Number.isFinite(safeDhan.optionChain[0].callTheta));
 });
