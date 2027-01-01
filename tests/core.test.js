@@ -21,7 +21,7 @@ import { isMcxSymbol, fetchMcxOptionChain } from '../server/mcxService.js';
 import { KiteMcpClient } from '../server/kiteMcpClient.js';
 import { resolveActiveFutureContract, analyzeFuturesOrderFlow, isFuturesContractExpired } from '../server/futuresService.js';
 import { sanitizeYahooCandles } from '../server/index.js';
-import { pickActiveDhanExpiry } from '../server/dhanClient.js';
+import { pickActiveDhanExpiry, parseDhanEquityScripCsv } from '../server/dhanClient.js';
 
 test('compareSemver orders versions properly', () => {
   assert.equal(compareSemver('1.3.5', '1.4.0'), -1);
@@ -618,33 +618,62 @@ test('analyzeMarketFlow keeps Trend Meter speed, OI Flow & chart signals active 
   assert.ok(flow.candles.some((c) => Boolean(c.signalTag)), 'Chart signals must remain active in Dhan/NSE snapshot mode');
 });
 
-test('enrichSpotCandlesWithRealOi keeps indicators on past-day candles across all connections without faking OI flow', () => {
+test('analyzeMarketFlow keeps real multi-day 5m OI data & non-zero signal metrics on past days (never 0/0/0 placeholders)', () => {
   const prevDay = Math.floor(Date.parse('2026-12-31T10:00:00+05:30') / 1000);
   const today = Math.floor(Date.parse('2027-01-01T09:15:00+05:30') / 1000);
+  const ceAllBars = [
+    { timeSec: prevDay, date: '2026-12-31', hm: '10:00', open: 200, high: 210, low: 195, close: 205, volume: 10000, oi: 600000 },
+    { timeSec: prevDay + 300, date: '2026-12-31', hm: '10:05', open: 205, high: 215, low: 200, close: 210, volume: 12000, oi: 560000 },
+    { timeSec: prevDay + 600, date: '2026-12-31', hm: '10:10', open: 210, high: 230, low: 208, close: 228, volume: 18000, oi: 440000 },
+    { timeSec: prevDay + 900, date: '2026-12-31', hm: '10:15', open: 228, high: 250, low: 225, close: 245, volume: 22000, oi: 320000 },
+    { timeSec: today, date: '2027-01-01', hm: '09:15', open: 240, high: 245, low: 235, close: 238, volume: 5000, oi: 310000 },
+  ];
+  const peAllBars = [
+    { timeSec: prevDay, date: '2026-12-31', hm: '10:00', open: 180, high: 185, low: 175, close: 178, volume: 10000, oi: 400000 },
+    { timeSec: prevDay + 300, date: '2026-12-31', hm: '10:05', open: 178, high: 180, low: 165, close: 168, volume: 14000, oi: 460000 },
+    { timeSec: prevDay + 600, date: '2026-12-31', hm: '10:10', open: 168, high: 170, low: 145, close: 148, volume: 20000, oi: 620000 },
+    { timeSec: prevDay + 900, date: '2026-12-31', hm: '10:15', open: 148, high: 152, low: 125, close: 128, volume: 25000, oi: 820000 },
+    { timeSec: today, date: '2027-01-01', hm: '09:15', open: 130, high: 135, low: 125, close: 128, volume: 6000, oi: 840000 },
+  ];
   const spotCandles = [
-    { time: prevDay, open: 81700, high: 81740, low: 81690, close: 81710, volume: 1000 },
-    { time: prevDay + 300, open: 81710, high: 81745, low: 81700, close: 81720, volume: 1000 },
-    { time: prevDay + 600, open: 81720, high: 81840, low: 81715, close: 81830, volume: 1600 }, // strong breakout
-    { time: prevDay + 900, open: 81830, high: 81880, low: 81820, close: 81860, volume: 1200 },
-    { time: today, open: 81860, high: 81890, low: 81850, close: 81880, volume: 1000 },
+    { time: prevDay, open: 81700, high: 81730, low: 81690, close: 81710, volume: 1000 },
+    { time: prevDay + 300, open: 81710, high: 81745, low: 81705, close: 81740, volume: 1200 },
+    { time: prevDay + 600, open: 81740, high: 81850, low: 81735, close: 81845, volume: 1800 },
+    { time: prevDay + 900, open: 81845, high: 81960, low: 81840, close: 81955, volume: 2200 },
+    { time: today, open: 81955, high: 81980, low: 81940, close: 81970, volume: 1000 },
   ];
   const flow = analyzeMarketFlow({
     symbol: 'SENSEX',
-    spot: 81880,
-    prevClose: 81860,
+    spot: 81970,
+    prevClose: 81955,
     lotSize: 20,
     strikeStep: 100,
-    pcr: 1.1,
-    totalCallOI: 500000,
-    totalPutOI: 550000,
+    pcr: 1.4,
+    totalCallOI: 310000,
+    totalPutOI: 840000,
     fullRows: [
-      { strike: 81800, callOI: 200000, callChgOI: 10000, callVol: 5000, callLTP: 180, callOpen: 170, putOI: 300000, putChgOI: 20000, putVol: 7000, putLTP: 120, putOpen: 130 },
+      { strike: 81800, callOI: 310000, callChgOI: -10000, callVol: 5000, callLTP: 238, callOpen: 240, putOI: 840000, putChgOI: 20000, putVol: 7000, putLTP: 128, putOpen: 130 },
     ],
-    rollingPoints: [{ timeSec: today, hm: '09:15', callOI: 500000, putOI: 550000, spot: 81880 }],
+    intradayByStrike: new Map([
+      [81800, { cePrevOI: 320000, pePrevOI: 820000, ceBars: [ceAllBars[4]], peBars: [peAllBars[4]], ceAllBars, peAllBars, ceLiveOI: 310000, peLiveOI: 840000 }],
+    ]),
     spotCandles,
   });
   const pastWithSig = flow.candles.filter((c) => c.time < today && c.signalTag);
-  assert.ok(pastWithSig.length >= 1, 'Past-day candles must retain indicators on Kite/Dhan/NSE');
-  assert.equal(pastWithSig[0].ceOiFlow, 0, 'Past-day bars without historical OI must not fake OI flow values');
-  assert.equal(pastWithSig[0].peOiFlow, 0, 'Past-day bars without historical OI must not fake OI flow values');
+  assert.ok(pastWithSig.length >= 1, 'Past-day candles with real 5m OI history must carry OI-backed signals');
+  assert.ok(
+    pastWithSig.some((c) => c.signalDetail.metrics.peSpeed > 0 || c.signalDetail.metrics.ceSpeed > 0),
+    'Past-day signals must carry real non-zero OI metrics (never 0/0/0)'
+  );
+
+  // Verify Dhan equity scrip master CSV parser resolves NSE EQ stocks cleanly
+  const sampleCsv = [
+    'SEM_EXM_EXCH_ID,SEM_SEGMENT,SEM_SMST_SECURITY_ID,SEM_INSTRUMENT_NAME,SEM_EXPIRY_CODE,SEM_TRADING_SYMBOL,SEM_LOT_UNITS,SEM_CUSTOM_SYMBOL,SEM_EXPIRY_DATE,SEM_STRIKE_PRICE,SEM_OPTION_TYPE,SEM_TICK_SIZE,SEM_EXPIRY_FLAG,SEM_EXCH_INSTRUMENT_TYPE,SEM_SERIES,SM_SYMBOL_NAME',
+    'NSE,E,2885,EQUITY,0,RELIANCE,1.0,RELIANCE,,0,,0.05,,ES,EQ,RELIANCE INDUSTRIES',
+    'NSE,E,3045,EQUITY,0,SBIN,1.0,SBIN,,0,,0.05,,ES,EQ,STATE BANK OF INDIA',
+    'BSE,E,500325,EQUITY,0,RELIANCE,1.0,RELIANCE,,0,,0.05,,ES,A,RELIANCE',
+  ].join('\n');
+  const eqMap = parseDhanEquityScripCsv(sampleCsv);
+  assert.equal(eqMap.get('RELIANCE'), 2885);
+  assert.equal(eqMap.get('SBIN'), 3045);
 });

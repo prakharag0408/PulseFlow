@@ -433,6 +433,8 @@ export class KiteMcpClient {
         pePrevOI,
         ceBars: ceSplit.todayBars,
         peBars: peSplit.todayBars,
+        ceAllBars: ceSplit.allBars,
+        peAllBars: peSplit.allBars,
         ceLiveOI: Number(ceQ.oi || 0),
         peLiveOI: Number(peQ.oi || 0),
         ceQuote: ceQ,

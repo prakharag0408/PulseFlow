@@ -12,6 +12,20 @@ import os from 'os';
 import path from 'path';
 
 const DHAN_BASE = 'https://api.dhan.co/v2';
+const DHAN_SCRIP_MASTER_URL = 'https://images.dhan.co/api-data/api-scrip-master.csv';
+const SCRIP_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+export function parseDhanEquityScripCsv(csvText) {
+  const eqMap = new Map();
+  for (const line of String(csvText || '').split(/\r?\n/)) {
+    if (!line.startsWith('NSE,E,')) continue;
+    const c = line.split(',');
+    if (c[3] === 'EQUITY' && c[14] === 'EQ' && c[5] && /^\d+$/.test(c[2])) {
+      eqMap.set(c[5].trim().toUpperCase(), Number(c[2]));
+    }
+  }
+  return eqMap;
+}
 
 // Never store credentials inside the app source tree / build package
 function getCredsFilePath() {
@@ -108,6 +122,9 @@ export class DhanClient {
     this.autoRenewTimer = null;
     this.lastTest = null;
     this.persistLocal = false;
+    this.equityScripMap = new Map();
+    this.equityScripLoadedAt = 0;
+    this.equityScripPromise = null;
     this.loadLocal();
   }
 
@@ -327,6 +344,110 @@ export class DhanClient {
     }
   }
 
+  async ensureEquityScripMap() {
+    if (this.equityScripMap.size > 0 && Date.now() - this.equityScripLoadedAt < SCRIP_CACHE_TTL_MS) {
+      return this.equityScripMap;
+    }
+    if (this.equityScripPromise) return this.equityScripPromise;
+    this.equityScripPromise = (async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12_000);
+      try {
+        const res = await fetch(DHAN_SCRIP_MASTER_URL, { signal: ctrl.signal });
+        if (!res.ok) throw new Error(`Dhan scrip master HTTP ${res.status}`);
+        const text = await res.text();
+        const parsed = parseDhanEquityScripCsv(text);
+        if (parsed.size > 0) {
+          this.equityScripMap = parsed;
+          this.equityScripLoadedAt = Date.now();
+        }
+        return this.equityScripMap;
+      } catch {
+        return this.equityScripMap;
+      } finally {
+        clearTimeout(timer);
+        this.equityScripPromise = null;
+      }
+    })();
+    return this.equityScripPromise;
+  }
+
+  async resolveSecurity(symbol) {
+    const upperSym = String(symbol || 'NIFTY').toUpperCase().trim();
+    if (DHAN_SECURITY_MAP[upperSym]) {
+      const idx = DHAN_SECURITY_MAP[upperSym];
+      return { scrip: idx.scrip, chartSeg: idx.seg, ocSeg: idx.seg, instrument: 'INDEX' };
+    }
+    const envKey = MCX_DHAN_SCRIP_ENV[upperSym];
+    if (envKey) {
+      const mcxScrip = Number(process.env[envKey]) > 0 ? Number(process.env[envKey]) : 0;
+      if (mcxScrip > 0) return { scrip: mcxScrip, chartSeg: 'MCX_COMM', ocSeg: 'MCX_COMM', instrument: 'FUTCOM' };
+      return null;
+    }
+    const eqMap = await this.ensureEquityScripMap();
+    const eqId = eqMap.get(upperSym);
+    if (eqId) {
+      return { scrip: eqId, chartSeg: 'NSE_EQ', ocSeg: 'NSE_FNO', instrument: 'EQUITY' };
+    }
+    return null;
+  }
+
+  async getBatchEquityQuotes(symbols) {
+    if (!this.isConfigured()) throw new Error('Dhan Data API is not configured.');
+    const eqMap = await this.ensureEquityScripMap();
+    const idToSym = new Map();
+    const ids = [];
+    for (const rawSym of symbols || []) {
+      const clean = String(rawSym || '').replace(/^NSE:/i, '').toUpperCase().trim();
+      const id = eqMap.get(clean);
+      if (id && !idToSym.has(id)) {
+        idToSym.set(id, clean);
+        ids.push(id);
+      }
+    }
+    if (!ids.length) return {};
+
+    const quotesOut = {};
+    // DhanHQ v2 /v2/marketfeed/quote accepts up to 1000 instruments per batch
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12_000);
+      try {
+        const res = await fetch(`${DHAN_BASE}/marketfeed/quote`, {
+          method: 'POST',
+          headers: this.getHeaders(),
+          body: JSON.stringify({ NSE_EQ: chunk }),
+          signal: ctrl.signal,
+        });
+        if (res.status === 401) {
+          const b = await res.json().catch(() => ({}));
+          throw new Error(this.diagnose401(b));
+        }
+        if (!res.ok) throw new Error(`DhanHQ marketfeed HTTP ${res.status}`);
+        const json = await res.json();
+        const segData = json?.data?.NSE_EQ || {};
+        for (const [idStr, q] of Object.entries(segData)) {
+          const sym = idToSym.get(Number(idStr));
+          if (!sym || !q) continue;
+          quotesOut[`NSE:${sym}`] = {
+            last_price: Number(q.last_price || 0),
+            volume: Number(q.volume || 0),
+            ohlc: {
+              open: Number(q.ohlc?.open || 0),
+              high: Number(q.ohlc?.high || 0),
+              low: Number(q.ohlc?.low || 0),
+              close: Number(q.ohlc?.close || 0),
+            },
+          };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return quotesOut;
+  }
+
   async getOptionChain(symbol = 'NIFTY', expiry) {
     if (!this.isConfigured()) {
       throw new Error('Dhan Data API is not configured.');
@@ -334,17 +455,15 @@ export class DhanClient {
 
     const upperSym = symbol.toUpperCase();
     const envKey = MCX_DHAN_SCRIP_ENV[upperSym];
-    const mcxScrip = envKey && Number(process.env[envKey]) > 0 ? Number(process.env[envKey]) : 0;
-    const mapping =
-      DHAN_SECURITY_MAP[upperSym] ||
-      (mcxScrip > 0 ? { scrip: mcxScrip, seg: 'MCX_COMM' } : null);
-    if (!mapping) {
+    const resolved = await this.resolveSecurity(upperSym);
+    if (!resolved) {
       throw new Error(
         envKey
-          ? `MCX commodity ${upperSym} on DhanHQ v2 needs its active front-month security ID (${envKey}), or switch Broker MCP to Zerodha Kite / DhanHQ MCP for automatic MCX lookup.`
-          : `No default Dhan security ID mapped for ${upperSym}.`
+          ? `MCX commodity ${upperSym} on DhanHQ v2 needs its active front-month security ID (${envKey}), or switch Data Feed to Zerodha Kite MCP for automatic MCX lookup.`
+          : `No Dhan security ID found for ${upperSym}.`
       );
     }
+    const mapping = { scrip: resolved.scrip, seg: resolved.ocSeg };
 
     let targetExpiry = expiry;
     if (!targetExpiry) {
@@ -419,10 +538,11 @@ export class DhanClient {
       throw new Error('Dhan Data API is not configured.');
     }
     const upperSym = String(symbol || 'NIFTY').toUpperCase().trim();
-    const mapping = DHAN_SECURITY_MAP[upperSym];
-    if (!mapping) {
-      throw new Error(`No Dhan intraday securityId mapped for ${upperSym}.`);
+    const resolved = await this.resolveSecurity(upperSym);
+    if (!resolved) {
+      throw new Error(`No Dhan intraday securityId found for ${upperSym}.`);
     }
+    const mapping = { scrip: resolved.scrip, seg: resolved.chartSeg, instrument: resolved.instrument };
 
     const intervalMap = {
       '1m': { interval: '1', days: 4, group: 1 },
@@ -446,7 +566,7 @@ export class DhanClient {
         body: JSON.stringify({
           securityId: String(mapping.scrip),
           exchangeSegment: mapping.seg,
-          instrument: mapping.seg === 'IDX_I' ? 'INDEX' : 'EQUITY',
+          instrument: mapping.instrument,
           interval: cfg.interval,
           oi: false,
           fromDate: `${toIstYmd(from)} 09:00:00`,

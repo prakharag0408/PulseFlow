@@ -545,8 +545,7 @@ export function useMarketFeed(
           .catch(() => null);
       }
     } else {
-      // In Dhan mode, fetch REAL exchange intraday candles from DhanHQ v2 (/api/dhan/chart) first!
-      // Fall back to sanitized /api/chart only for NSE-MCP or unmapped Dhan symbols (never MCX!).
+      // Strictly honor the user's selected data source for BOTH indices and stocks (never mix Yahoo into Dhan mode!).
       if (info.exchange !== 'MCX') {
         if (sourceMode === 'dhan') {
           chartRes = await fetch(`/api/dhan/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
@@ -554,8 +553,7 @@ export function useMarketFeed(
           })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null);
-        }
-        if (!chartRes?.ok) {
+        } else {
           chartRes = await fetch(`/api/chart?symbol=${encodeURIComponent(symbolCode)}&tf=${encodeURIComponent(timeframe)}`, {
             signal: controller.signal,
           })
@@ -779,10 +777,22 @@ export function useMarketFeed(
     } catch {
       // keep built-in lots
     }
-    // Only fetch Kite-backed F&O movers when using Kite feed (never trigger Kite login popups on Dhan/NSE/Sim!)
-    if (sourceMode !== 'kite') return;
+    // Fetch F&O movers strictly from the user's active data source (kite or dhan); clear stale movers on other sources!
+    if (sourceMode !== 'kite' && sourceMode !== 'dhan') {
+      moversRef.current = { bullish: [], bearish: [], liquidCount: 0, totalFO: 0 };
+      if (sourceMode !== 'sim') {
+        setSnapshot((prev) => ({
+          ...prev,
+          bullishMovers: [],
+          bearishMovers: [],
+          liquidCount: 0,
+          totalFO: 0,
+        }));
+      }
+      return;
+    }
     try {
-      const mr = await fetch('/api/fno/movers');
+      const mr = await fetch(`/api/fno/movers?source=${encodeURIComponent(sourceMode)}`);
       if (mr.ok) {
         const md = await mr.json();
         if (md?.ok) {
@@ -802,11 +812,13 @@ export function useMarketFeed(
         }
       }
     } catch {
-      // keep previous real movers
+      // keep previous movers for this source
     }
   }, [sourceMode]);
 
   useEffect(() => {
+    // Clear previous source's movers immediately when switching data source
+    moversRef.current = { bullish: [], bearish: [], liquidCount: 0, totalFO: 0 };
     void syncCatalogAndMovers();
     const id = setInterval(() => void syncCatalogAndMovers(), 60_000);
     return () => clearInterval(id);

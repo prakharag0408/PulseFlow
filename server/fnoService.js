@@ -75,7 +75,10 @@ export function rankFnoMovers(quotesMap) {
     rows.push({ symbol, changePct, vol });
   }
 
-  const maxAbs = Math.max(1, ...rows.map((r) => Math.abs(r.changePct)));
+  // Only rank actively traded stocks (vol > 0) so illiquid/stale zero-volume prints never pollute movers
+  const activeRows = rows.filter((r) => r.vol > 0);
+  const rankPool = activeRows.length ? activeRows : rows;
+  const maxAbs = Math.max(1, ...rankPool.map((r) => Math.abs(r.changePct)));
   const toMover = (r, direction) => ({
     symbol: r.symbol,
     changePct: r.changePct,
@@ -84,19 +87,19 @@ export function rankFnoMovers(quotesMap) {
     direction,
   });
 
-  const sortedDesc = [...rows].sort((a, b) => b.changePct - a.changePct);
-  const sortedAsc = [...rows].sort((a, b) => a.changePct - b.changePct);
+  const sortedDesc = [...rankPool].sort((a, b) => b.changePct - a.changePct);
+  const sortedAsc = [...rankPool].sort((a, b) => a.changePct - b.changePct);
 
   return {
     bullish: sortedDesc.filter((r) => r.changePct >= 0).slice(0, 5).map((r) => toMover(r, 'BULLISH')),
     bearish: sortedAsc.filter((r) => r.changePct < 0).slice(0, 5).map((r) => toMover(r, 'BEARISH')),
-    liquidCount: rows.filter((r) => r.vol > 0).length,
+    liquidCount: activeRows.length,
     totalFO: rows.length,
   };
 }
 
 let cache = { ts: 0, payload: null };
-let moversCache = { ts: 0, payload: null };
+const moversCacheBySource = new Map();
 
 async function fetchText(url) {
   const controller = new AbortController();
@@ -138,28 +141,44 @@ export async function getFnoCatalog() {
   return payload;
 }
 
-export async function getFnoMovers(kiteClient) {
-  if (moversCache.payload && Date.now() - moversCache.ts < MOVERS_TTL_MS) {
-    return moversCache.payload;
+export async function getFnoMovers(kiteClient, source = 'kite', dhanClient = null) {
+  const src = ['kite', 'dhan', 'nse-mcp'].includes(source) ? source : 'kite';
+  const cached = moversCacheBySource.get(src);
+  if (cached && Date.now() - cached.ts < MOVERS_TTL_MS) {
+    return cached.payload;
   }
-  // Never trigger an unrequested Kite OAuth browser popup when user is signed out or using another feed
-  if (!kiteClient?.ready) {
-    return {
-      ok: true,
-      bullish: moversCache.payload?.bullish || [],
-      bearish: moversCache.payload?.bearish || [],
-      liquidCount: moversCache.payload?.liquidCount || 0,
-      totalFO: moversCache.payload?.totalFO || 0,
-      fetchedAt: new Date().toISOString(),
-    };
+
+  const emptyPayload = {
+    ok: true,
+    source: src,
+    bullish: [],
+    bearish: [],
+    liquidCount: 0,
+    totalFO: 0,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  if (src === 'nse-mcp') {
+    return emptyPayload;
   }
+
   const catalog = await getFnoCatalog();
   const stocks = catalog.items.filter((x) => x.category === 'STOCK').map((x) => `NSE:${x.symbol}`).slice(0, 400);
   if (!stocks.length) throw new Error('F&O stock list unavailable.');
 
-  const qRes = await kiteClient.callTool('market', { mode: 'quote', instruments: stocks }, 20000);
-  const ranked = rankFnoMovers(qRes?.data || {});
-  const payload = { ok: true, ...ranked, totalFO: stocks.length, fetchedAt: new Date().toISOString() };
-  moversCache = { ts: Date.now(), payload };
+  let quotesMap = null;
+  if (src === 'dhan') {
+    if (!dhanClient?.isConfigured?.()) return emptyPayload;
+    quotesMap = await dhanClient.getBatchEquityQuotes(stocks);
+  } else {
+    // Never trigger an unrequested Kite OAuth browser popup when user is signed out
+    if (!kiteClient?.ready) return cached?.payload || emptyPayload;
+    const qRes = await kiteClient.callTool('market', { mode: 'quote', instruments: stocks }, 20000);
+    quotesMap = qRes?.data || {};
+  }
+
+  const ranked = rankFnoMovers(quotesMap || {});
+  const payload = { ok: true, source: src, ...ranked, totalFO: stocks.length, fetchedAt: new Date().toISOString() };
+  moversCacheBySource.set(src, { ts: Date.now(), payload });
   return payload;
 }

@@ -257,9 +257,10 @@ export function createBridgeApp(port = 8787) {
     }
   });
 
-  app.get('/api/fno/movers', async (_req, res) => {
+  app.get('/api/fno/movers', async (req, res) => {
+    const source = String(req.query.source || 'kite').toLowerCase().trim();
     try {
-      res.json(await getFnoMovers(kiteMcpClient));
+      res.json(await getFnoMovers(kiteMcpClient, source, dhanClient));
     } catch (err) {
       res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'F&O movers failed' });
     }

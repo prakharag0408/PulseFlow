@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.1.0',
+    date: '01 Jan 2027',
+    highlights: [
+      'UNIFIED DATA FEED FOR INDICES, ALL 220+ F&O STOCKS & TOP MOVERS: DhanHQ v2 now loads Dhan\'s official scrip master CSV to serve real Dhan intraday charts, option chains, and live Top Bullish / Top Bearish F&O movers (via /v2/marketfeed/quote) for EVERY NSE F&O stock as well as indices — zero silent Yahoo fallback and zero stale movers when switching feeds',
+      'REAL 5-DAY HISTORICAL OI INDICATORS (NO MORE 0/0/0 PLACEHOLDERS): Kite MCP now preserves all 5 days of real 5-minute historical OI bars across daily sessions (resetting daily OI flow baseline per IST trading day), so past-day signals carry real 15m PE/CE deltas, real speeds, and real OI curves — removed the 0/0/0 placeholder signals',
+    ],
+  },
+  {
     version: '2.0.3',
     date: '01 Jan 2027',
     highlights: [
