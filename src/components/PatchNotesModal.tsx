@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.2.4',
+    date: '01 Jan 2027',
+    highlights: [
+      'FIXED WRONG F&O MOVER % ON DHAN (e.g. CUPID +17% -> EXACT +6.09%): removed the open-price fallback completely; when Dhan resets net_change=0 and ohlc.close=last_price after 15:30 IST, PulseFlow now reads the official NSE daily bhavcopy PREV_CLOSE (nsearchives sec_bhavdata_full CSV) so every F&O stock mover matches Kite MCP & NSE to the exact decimal (PATANJALI +6.69%, CUPID +6.09%, DELHIVERY -7.30%)',
+      'FIXED DHAN FUTURES POST-CLOSE prevClose: Futures mode now also uses net_change or previous-day closing bar when Dhan resets ohlc.close = last_price after market close',
+    ],
+  },
+  {
     version: '2.2.3',
     date: '01 Jan 2027',
     highlights: [

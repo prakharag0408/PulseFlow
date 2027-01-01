@@ -277,13 +277,17 @@ export function analyzeFuturesOrderFlow({
   availableContracts = [],
   lotSize = 1,
   quote = {},
+  prevCloseOverride = 0,
   spotPrice = 0,
   candles = [],
 }) {
   const sym = String(symbol || 'NIFTY').toUpperCase();
   const safeLot = Math.max(1, num(lotSize, MCX_SPECS[sym]?.lotSize || DEFAULT_LOTS[sym] || 1));
   const futLtp = num(quote?.last_price, candles.length ? num(candles[candles.length - 1].close) : 0);
-  const prevClose = num(quote?.ohlc?.close, candles.length ? num(candles[0].open, futLtp) : futLtp) || futLtp;
+  const prevClose =
+    num(prevCloseOverride, 0) > 0
+      ? num(prevCloseOverride)
+      : num(quote?.ohlc?.close, candles.length ? num(candles[0].open, futLtp) : futLtp) || futLtp;
   const resolvedSpot = num(spotPrice, 0);
   const basis = resolvedSpot > 0 && futLtp > 0 ? Number((futLtp - resolvedSpot).toFixed(2)) : 0;
   const basisPct = resolvedSpot > 0 ? Number(((basis / resolvedSpot) * 100).toFixed(2)) : 0;

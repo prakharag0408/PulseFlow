@@ -866,3 +866,28 @@ test('anchorLiveOiBar updates both todayBars and allBars in-session, and Dhan ne
   assert.equal(emptyRes.size, 0);
   assert.equal(dc.bandOiCache.size, 0);
 });
+
+test('parseBhavcopyPrevCloseCsv & rankFnoMovers compute exact +6.09% for CUPID after Dhan EOD reset (never +17% from open)', async () => {
+  const { parseBhavcopyPrevCloseCsv, rankFnoMovers } = await import('../server/fnoService.js');
+  const csv = [
+    'SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE',
+    'CUPID, EQ, 01-Jan-2027, 198.15, 178.34, 233.80, 168.43, 210.21, 210.21',
+    'PATANJALI, EQ, 01-Jan-2027, 254.00, 252.00, 276.60, 233.50, 271.00, 271.00',
+    'DELHIVERY, EQ, 01-Jan-2027, 464.00, 460.55, 461.70, 427.50, 430.15, 430.15',
+  ].join('\n');
+  const prevMap = parseBhavcopyPrevCloseCsv(csv);
+  assert.equal(prevMap.get('CUPID'), 198.15);
+  assert.equal(prevMap.get('PATANJALI'), 254.0);
+
+  const ranked = rankFnoMovers({
+    'NSE:CUPID': { last_price: 210.21, volume: 196560900, ohlc: { open: 178.34, close: prevMap.get('CUPID') } },
+    'NSE:PATANJALI': { last_price: 271.0, volume: 54361689, ohlc: { open: 252.0, close: prevMap.get('PATANJALI') } },
+    'NSE:DELHIVERY': { last_price: 430.15, volume: 9506642, ohlc: { open: 460.55, close: prevMap.get('DELHIVERY') } },
+  });
+  assert.equal(ranked.bullish[0].symbol, 'PATANJALI');
+  assert.equal(ranked.bullish[0].changePct, 6.69);
+  assert.equal(ranked.bullish[1].symbol, 'CUPID');
+  assert.equal(ranked.bullish[1].changePct, 6.09);
+  assert.equal(ranked.bearish[0].symbol, 'DELHIVERY');
+  assert.equal(ranked.bearish[0].changePct, -7.3);
+});

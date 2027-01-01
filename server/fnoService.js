@@ -7,8 +7,25 @@
 
 const BAN_URL = 'https://nsearchives.nseindia.com/content/fo/fo_secban.csv';
 const LOTS_URL = 'https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv';
+const BHAV_URL_PREFIX = 'https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MOVERS_TTL_MS = 45 * 1000;
+const BHAV_TTL_MS = 6 * 60 * 60 * 1000;
+
+export function parseBhavcopyPrevCloseCsv(csvText) {
+  const map = new Map();
+  for (const rawLine of String(csvText || '').split(/\r?\n/)) {
+    if (!rawLine) continue;
+    const cols = rawLine.split(',').map((c) => c.trim());
+    if (cols.length < 4 || cols[1] !== 'EQ') continue;
+    const sym = cols[0].toUpperCase();
+    const prev = Number(cols[3]);
+    if (sym && sym !== 'SYMBOL' && Number.isFinite(prev) && prev > 0) {
+      map.set(sym, prev);
+    }
+  }
+  return map;
+}
 
 export function parseBanCsv(csvText) {
   const lines = String(csvText || '')
@@ -100,6 +117,46 @@ export function rankFnoMovers(quotesMap) {
 
 let cache = { ts: 0, payload: null };
 const moversCacheBySource = new Map();
+let bhavCache = { ts: 0, istDate: '', map: new Map() };
+
+function fmtIstDdMmYyyy(ms) {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(new Date(ms))
+      .map((x) => [x.type, x.value])
+  );
+  return { istDate: `${p.year}-${p.month}-${p.day}`, ddmmyyyy: `${p.day}${p.month}${p.year}` };
+}
+
+/**
+ * Fetches official NSE EQ PREV_CLOSE map from nsearchives sec_bhavdata_full CSV (cached 6h per IST day).
+ * Used ONLY when DhanHQ resets ohlc.close = last_price & net_change = 0 after 15:30 IST.
+ */
+export async function getNsePrevCloseMap() {
+  const { istDate } = fmtIstDdMmYyyy(Date.now());
+  if (bhavCache.map.size > 0 && bhavCache.istDate === istDate && Date.now() - bhavCache.ts < BHAV_TTL_MS) {
+    return bhavCache.map;
+  }
+  for (let back = 0; back < 5; back++) {
+    const { ddmmyyyy } = fmtIstDdMmYyyy(Date.now() - back * 86400_000);
+    try {
+      const text = await fetchText(`${BHAV_URL_PREFIX}${ddmmyyyy}.csv`);
+      const parsed = parseBhavcopyPrevCloseCsv(text);
+      if (parsed.size > 100) {
+        bhavCache = { ts: Date.now(), istDate, map: parsed };
+        return parsed;
+      }
+    } catch {
+      // try previous trading day (weekend/holiday)
+    }
+  }
+  return bhavCache.map;
+}
 
 async function fetchText(url) {
   const controller = new AbortController();
@@ -169,7 +226,8 @@ export async function getFnoMovers(kiteClient, source = 'kite', dhanClient = nul
   let quotesMap = null;
   if (src === 'dhan') {
     if (!dhanClient?.isConfigured?.()) return emptyPayload;
-    quotesMap = await dhanClient.getBatchEquityQuotes(stocks);
+    const prevCloseMap = await getNsePrevCloseMap().catch(() => new Map());
+    quotesMap = await dhanClient.getBatchEquityQuotes(stocks, prevCloseMap);
   } else {
     // Never trigger an unrequested Kite OAuth browser popup when user is signed out
     if (!kiteClient?.ready) return cached?.payload || emptyPayload;

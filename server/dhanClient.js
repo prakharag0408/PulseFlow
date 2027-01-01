@@ -795,7 +795,7 @@ export class DhanClient {
     return null;
   }
 
-  async getBatchEquityQuotes(symbols) {
+  async getBatchEquityQuotes(symbols, officialPrevCloseMap = null) {
     if (!this.isConfigured()) throw new Error('Dhan Data API is not configured.');
     const { equityMap } = await this.ensureScripMaster();
     const idToSym = new Map();
@@ -840,14 +840,19 @@ export class DhanClient {
         const lastPrice = Number(q.last_price || 0);
         const netChg = Number(q.net_change);
         const rawClose = Number(q.ohlc?.close || 0);
-        const rawOpen = Number(q.ohlc?.open || 0);
-        // Priority: (1) true prevClose from non-zero net_change, (2) ohlc.close if distinct from last_price,
-        // (3) after 15:30 IST Dhan resets net_change=0 & ohlc.close=last_price, so fall back to ohlc.open for real day move!
+        // Priority:
+        //  1. Live market hours: exact prevClose = lastPrice - net_change (when net_change != 0)
+        //  2. Distinct ohlc.close (when ohlc.close != lastPrice)
+        //  3. After 15:30 IST Dhan resets net_change=0 & ohlc.close=last_price -> use official NSE bhavcopy PREV_CLOSE
+        //     (NEVER use ohlc.open as prevClose — open-to-close differs wildly from prev-close-to-close on gap days!)
         let prevClose = rawClose;
         if (Number.isFinite(netChg) && netChg !== 0 && lastPrice > 0) {
           prevClose = Number((lastPrice - netChg).toFixed(2));
-        } else if (lastPrice > 0 && Math.abs(lastPrice - rawClose) < 1e-6 && rawOpen > 0 && Math.abs(lastPrice - rawOpen) > 1e-6) {
-          prevClose = rawOpen;
+        } else if (lastPrice > 0 && Math.abs(lastPrice - rawClose) < 1e-6) {
+          const officialPrev = officialPrevCloseMap?.get?.(sym);
+          if (Number.isFinite(officialPrev) && officialPrev > 0) {
+            prevClose = officialPrev;
+          }
         }
         quotesOut[`NSE:${sym}`] = {
           last_price: lastPrice,
@@ -1209,6 +1214,16 @@ export class DhanClient {
       true
     ).catch(() => ({ fullCandles: [] }));
 
+    const futLtp = Number(chosenQuote?.last_price || 0);
+    const futNetChg = Number(chosenQuote?.net_change);
+    const futRawClose = Number(chosenQuote?.ohlc?.close || 0);
+    let futPrevClose = futRawClose;
+    if (Number.isFinite(futNetChg) && futNetChg !== 0 && futLtp > 0) {
+      futPrevClose = Number((futLtp - futNetChg).toFixed(2));
+    } else if (futLtp > 0 && Math.abs(futLtp - futRawClose) < 1e-6 && histRes?.prevClose > 0) {
+      futPrevClose = histRes.prevClose;
+    }
+
     return analyzeFuturesOrderFlow({
       symbol: upperSym,
       contractId: chosenMeta.id,
@@ -1217,6 +1232,7 @@ export class DhanClient {
       availableContracts: availableContracts.map(({ _meta, _quote, ...pub }) => pub),
       lotSize: Number(lotSizeOverride) > 0 ? Number(lotSizeOverride) : chosenMeta.lotSize,
       quote: chosenQuote,
+      prevCloseOverride: futPrevClose,
       spotPrice,
       candles: histRes.fullCandles || [],
     });
