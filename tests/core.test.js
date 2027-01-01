@@ -617,3 +617,34 @@ test('analyzeMarketFlow keeps Trend Meter speed, OI Flow & chart signals active 
   assert.ok(flow.candles.some((c) => c.peOiFlow !== 0 || c.ceOiFlow !== 0), 'OI flow pane must not be flat 0.0L');
   assert.ok(flow.candles.some((c) => Boolean(c.signalTag)), 'Chart signals must remain active in Dhan/NSE snapshot mode');
 });
+
+test('enrichSpotCandlesWithRealOi keeps indicators on past-day candles across all connections without faking OI flow', () => {
+  const prevDay = Math.floor(Date.parse('2026-12-31T10:00:00+05:30') / 1000);
+  const today = Math.floor(Date.parse('2027-01-01T09:15:00+05:30') / 1000);
+  const spotCandles = [
+    { time: prevDay, open: 81700, high: 81740, low: 81690, close: 81710, volume: 1000 },
+    { time: prevDay + 300, open: 81710, high: 81745, low: 81700, close: 81720, volume: 1000 },
+    { time: prevDay + 600, open: 81720, high: 81840, low: 81715, close: 81830, volume: 1600 }, // strong breakout
+    { time: prevDay + 900, open: 81830, high: 81880, low: 81820, close: 81860, volume: 1200 },
+    { time: today, open: 81860, high: 81890, low: 81850, close: 81880, volume: 1000 },
+  ];
+  const flow = analyzeMarketFlow({
+    symbol: 'SENSEX',
+    spot: 81880,
+    prevClose: 81860,
+    lotSize: 20,
+    strikeStep: 100,
+    pcr: 1.1,
+    totalCallOI: 500000,
+    totalPutOI: 550000,
+    fullRows: [
+      { strike: 81800, callOI: 200000, callChgOI: 10000, callVol: 5000, callLTP: 180, callOpen: 170, putOI: 300000, putChgOI: 20000, putVol: 7000, putLTP: 120, putOpen: 130 },
+    ],
+    rollingPoints: [{ timeSec: today, hm: '09:15', callOI: 500000, putOI: 550000, spot: 81880 }],
+    spotCandles,
+  });
+  const pastWithSig = flow.candles.filter((c) => c.time < today && c.signalTag);
+  assert.ok(pastWithSig.length >= 1, 'Past-day candles must retain indicators on Kite/Dhan/NSE');
+  assert.equal(pastWithSig[0].ceOiFlow, 0, 'Past-day bars without historical OI must not fake OI flow values');
+  assert.equal(pastWithSig[0].peOiFlow, 0, 'Past-day bars without historical OI must not fake OI flow values');
+});

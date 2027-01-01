@@ -9,6 +9,13 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.0.3',
+    date: '01 Jan 2027',
+    highlights: [
+      'RESTORED PAST-TIME INDICATORS ON ALL CONNECTIONS (Kite MCP, DhanHQ v2, NSE MCP): previous sessions and early-morning bars before today\'s first 5m OI bar now keep FLIP BULL/BEAR, VWAP +/-, PE/CE WALL, and FADE signals visible using real candle OHLCV, session VWAP & active OI walls (while keeping the OI Flow line honest at 0.0L when no historical 5m OI bar exists for that past timestamp)',
+    ],
+  },
+  {
     version: '2.0.2',
     date: '01 Jan 2027',
     highlights: [

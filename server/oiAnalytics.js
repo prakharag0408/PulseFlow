@@ -924,8 +924,7 @@ export function enrichSpotCandlesWithRealOi({
       deltaMultiple,
     };
 
-    // Only generate OI-driven signals when real intraday OI data exists for this session!
-    if (!oi || i < 2) return out;
+    if (i < 2) return out;
 
     const prev = spotCandles[i - 1];
     const windowStart = Math.max(0, i - 5);
@@ -938,6 +937,96 @@ export function enrichSpotCandlesWithRealOi({
     const lowerWick = Math.min(c.open, c.close) - c.low;
     const isBull = c.close >= c.open;
 
+    const nearestStrike = Math.round(c.close / safeStep) * safeStep;
+    const activePcr = oi?.localPcr || pcr;
+    const prevVwapDist = i > 0 ? prev.close - vwap : 0;
+    const nearCeWall = topCeWall > 0 && Math.abs(c.high - topCeWall) <= safeStep * 0.55;
+    const nearPeWall = topPeWall > 0 && Math.abs(c.low - topPeWall) <= safeStep * 0.55;
+    const prev3 = i >= 3 ? spotCandles.slice(i - 3, i) : [];
+    const bullRun3 = prev3.length === 3 && prev3.every((b) => b.close >= b.open) && c.close > prev3[0].open;
+    const bearRun3 = prev3.length === 3 && prev3.every((b) => b.close <= b.open) && c.close < prev3[0].open;
+
+    // For historical bars where per-bar exchange OI isn't available yet (e.g. previous days or right after 09:15 open),
+    // keep chart indicators active across ALL connections using real OHLCV, session VWAP & active OI walls.
+    if (!oi) {
+      const attachPaSignal = (tag, direction, title, confidence, reasons, keyStrike) => {
+        out.signalTag = tag;
+        if (direction === 'BULLISH') out.buyDot = true;
+        else out.exitDot = true;
+        out.signalDetail = {
+          tag,
+          direction,
+          title,
+          confidence: Math.round(clamp(confidence, 58, 88)),
+          triggerPrice: c.close,
+          timeLabel: hm,
+          reasons,
+          metrics: {
+            peDelta15mLots: 0,
+            ceDelta15mLots: 0,
+            peSpeed: 0,
+            ceSpeed: 0,
+            shortCovering: false,
+            keyStrike: keyStrike || nearestStrike,
+            pcr: activePcr,
+          },
+        };
+        lastSignalBar = i;
+        lastSignalTag = tag;
+      };
+
+      if (i - lastSignalBar >= 3 && prevVwapDist < 0 && c.close > vwap && isBull && body / candleRange >= 0.4) {
+        activeRegimeDir = 'BULL';
+        attachPaSignal('VWAP +', 'BULLISH', 'VWAP + · Bullish Session VWAP Reclaim', 68, [
+          `Price reclaimed session VWAP (${vwap.toFixed(1)}) with bullish close (${c.close.toFixed(1)})`,
+          `Active candle body ${Math.round((body / candleRange) * 100)}% of bar range`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topPeWall || nearestStrike);
+      } else if (i - lastSignalBar >= 3 && prevVwapDist > 0 && c.close < vwap && !isBull && body / candleRange >= 0.4) {
+        activeRegimeDir = 'BEAR';
+        attachPaSignal('VWAP -', 'BEARISH', 'VWAP - · Bearish Session VWAP Breakdown', 68, [
+          `Price slipped below session VWAP (${vwap.toFixed(1)}) with bearish close (${c.close.toFixed(1)})`,
+          `Active candle body ${Math.round((body / candleRange) * 100)}% of bar range`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topCeWall || nearestStrike);
+      } else if (activeRegimeDir !== 'BULL' && i - lastSignalBar >= 3 && isBull && c.close > priorHigh && body / candleRange >= 0.45) {
+        activeRegimeDir = 'BULL';
+        attachPaSignal('FLIP BULL', 'BULLISH', 'FLIP BULL · Upside Structure Breakout', 72, [
+          `Bullish breakout closed above 5-bar high (${priorHigh.toFixed(1)})`,
+          `Trading ${c.close >= vwap ? 'above' : 'toward'} session VWAP (${vwap.toFixed(1)})`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topPeWall || nearestStrike);
+      } else if (activeRegimeDir !== 'BEAR' && i - lastSignalBar >= 3 && !isBull && c.close < priorLow && body / candleRange >= 0.45) {
+        activeRegimeDir = 'BEAR';
+        attachPaSignal('FLIP BEAR', 'BEARISH', 'FLIP BEAR · Downside Structure Breakdown', 72, [
+          `Bearish breakdown closed below 5-bar low (${priorLow.toFixed(1)})`,
+          `Trading ${c.close <= vwap ? 'below' : 'toward'} session VWAP (${vwap.toFixed(1)})`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topCeWall || nearestStrike);
+      } else if (i - lastSignalBar >= 4 && nearPeWall && lowerWick / candleRange >= 0.35 && c.close > topPeWall) {
+        attachPaSignal('PE WALL', 'BULLISH', `PE WALL · Bounce Near ${topPeWall}`, 66, [
+          `Lower rejection wick (${lowerWick.toFixed(1)} pts) held above ${topPeWall}`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topPeWall);
+      } else if (i - lastSignalBar >= 4 && nearCeWall && upperWick / candleRange >= 0.35 && c.close < topCeWall) {
+        attachPaSignal('CE WALL', 'BEARISH', `CE WALL · Rejection Near ${topCeWall}`, 66, [
+          `Upper rejection wick (${upperWick.toFixed(1)} pts) rejected below ${topCeWall}`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topCeWall);
+      } else if (i - lastSignalBar >= 4 && lastSignalTag !== 'FADE' && c.high > priorHigh && !isBull && upperWick >= body * 0.65) {
+        attachPaSignal('FADE', 'BEARISH', 'FADE · Upside Rejection Candle', 62, [
+          `New 5-bar high (${c.high.toFixed(1)}) rejected with ${upperWick.toFixed(1)} pt upper wick`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topCeWall || nearestStrike);
+      } else if (i - lastSignalBar >= 4 && lastSignalTag !== 'FADE' && c.low < priorLow && isBull && lowerWick >= body * 0.65) {
+        attachPaSignal('FADE', 'BULLISH', 'FADE · Downside Rejection Candle', 62, [
+          `Sweep below 5-bar low (${c.low.toFixed(1)}) rejected with ${lowerWick.toFixed(1)} pt lower wick`,
+          `Price-structure signal (no historical 5m OI bar for this past timestamp)`,
+        ], topPeWall || nearestStrike);
+      }
+      return out;
+    }
+
     const peLots15mK = Number((dPE15m / safeLot / 1000).toFixed(1));
     const ceLots15mK = Number((dCE15m / safeLot / 1000).toFixed(1));
     const callShortCovering = dCE15m < -normalSideContracts15m * 0.35;
@@ -946,15 +1035,6 @@ export function enrichSpotCandlesWithRealOi({
     const bullVel = (dPE15m > 0 ? dPE15m : 0) + (dCE15m < 0 ? Math.abs(dCE15m) * 1.25 : 0);
     const bearVel = (dCE15m > 0 ? dCE15m : 0) + (dPE15m < 0 ? Math.abs(dPE15m) * 1.25 : 0);
     const netVelRatio = (bullVel - bearVel) / Math.max(1, normalSideContracts15m);
-
-    const nearestStrike = Math.round(c.close / safeStep) * safeStep;
-    const activePcr = oi.localPcr || pcr;
-    const prevVwapDist = i > 0 ? prev.close - vwap : 0;
-    const nearCeWall = topCeWall > 0 && Math.abs(c.high - topCeWall) <= safeStep * 0.55;
-    const nearPeWall = topPeWall > 0 && Math.abs(c.low - topPeWall) <= safeStep * 0.55;
-    const prev3 = i >= 3 ? spotCandles.slice(i - 3, i) : [];
-    const bullRun3 = prev3.length === 3 && prev3.every((b) => b.close >= b.open) && c.close > prev3[0].open;
-    const bearRun3 = prev3.length === 3 && prev3.every((b) => b.close <= b.open) && c.close < prev3[0].open;
 
     const attachSignal = (tag, direction, title, confidence, reasons, keyStrike) => {
       out.signalTag = tag;
