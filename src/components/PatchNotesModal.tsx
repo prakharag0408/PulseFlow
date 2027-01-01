@@ -9,6 +9,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.2.2',
+    date: '01 Jan 2027',
+    highlights: [
+      'FIXED DHAN 5-MINUTE OPTION OI RATE-LIMIT (RL001) & EMPTY-CACHE POISONING: paced /v2/charts/intraday strictly under Dhan\'s 5 req/sec quota (230ms global queue + automatic 429 retry + in-flight deduplication) and blocked empty maps from ever being cached for 5 minutes',
+      '100% CONNECTOR PARITY ACROSS KITE & DHAN: added combined getSpotAndVix() so Dhan uses official exchange prevClose + live India VIX, populated Dhan bid/ask depth imbalance (ceQuote/peQuote), shared anchorLiveOiBar() updating BOTH todayBars and multi-day allBars during market hours, and unified Black-Scholes Greeks across all brokers',
+    ],
+  },
+  {
     version: '2.2.1',
     date: '01 Jan 2027',
     highlights: [

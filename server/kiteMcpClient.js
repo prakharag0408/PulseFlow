@@ -11,7 +11,7 @@ import os from 'os';
 import path from 'path';
 import readline from 'readline';
 import { nseClient } from './nseClient.js';
-import { splitHistoricalOiBars } from './oiAnalytics.js';
+import { anchorLiveOiBar, splitHistoricalOiBars } from './oiAnalytics.js';
 import { buildCanonicalOptionSnapshot } from './optionChainNormalizer.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -542,10 +542,6 @@ export class KiteMcpClient {
     const bandSlice = strikes.slice(bandStart, atmIdx + 5);
     const intradayByStrike = await this.fetchBandIntradayOi(symbol, bandSlice, quotes).catch(() => new Map());
 
-    const nowBucketSec = Math.floor(Date.now() / 300000) * 300;
-    const nowHm = fmtISTDate(new Date(nowBucketSec * 1000)).slice(11, 16);
-    const nowDate = fmtISTDate(new Date(nowBucketSec * 1000)).slice(0, 10);
-
     for (const s of bandSlice) {
       const st = Number(s.strike);
       const rec = intradayByStrike.get(st);
@@ -558,44 +554,8 @@ export class KiteMcpClient {
       rec.peLiveOI = peLive;
       rec.ceQuote = ceQ;
       rec.peQuote = peQ;
-
-      // Append/update live 5m bar from quote so velocity & signals stay zero-delay (including 09:15-09:20 open!)
-      if (ceLive > 0 && rec.sessionDate === nowDate && nowHm >= '09:15' && nowHm <= '15:30') {
-        const px = Number(ceQ.last_price || 0);
-        if (!rec.ceBars?.length) {
-          const openPx = Number(ceQ.ohlc?.open || px);
-          rec.ceBars = [{ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: openPx, high: Math.max(openPx, px), low: Math.min(openPx, px), close: px, volume: Number(ceQ.volume || 0), oi: ceLive }];
-        } else if (rec.ceBars[rec.ceBars.length - 1].date === nowDate) {
-          const last = rec.ceBars[rec.ceBars.length - 1];
-          const curPx = px || last.close;
-          if (last.timeSec === nowBucketSec) {
-            last.oi = ceLive;
-            last.close = curPx;
-            last.high = Math.max(last.high, curPx);
-            last.low = Math.min(last.low, curPx);
-          } else if (nowBucketSec > last.timeSec) {
-            rec.ceBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: curPx, low: curPx, close: curPx, volume: 0, oi: ceLive });
-          }
-        }
-      }
-      if (peLive > 0 && rec.sessionDate === nowDate && nowHm >= '09:15' && nowHm <= '15:30') {
-        const px = Number(peQ.last_price || 0);
-        if (!rec.peBars?.length) {
-          const openPx = Number(peQ.ohlc?.open || px);
-          rec.peBars = [{ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: openPx, high: Math.max(openPx, px), low: Math.min(openPx, px), close: px, volume: Number(peQ.volume || 0), oi: peLive }];
-        } else if (rec.peBars[rec.peBars.length - 1].date === nowDate) {
-          const last = rec.peBars[rec.peBars.length - 1];
-          const curPx = px || last.close;
-          if (last.timeSec === nowBucketSec) {
-            last.oi = peLive;
-            last.close = curPx;
-            last.high = Math.max(last.high, curPx);
-            last.low = Math.min(last.low, curPx);
-          } else if (nowBucketSec > last.timeSec) {
-            rec.peBars.push({ timeSec: nowBucketSec, date: nowDate, hm: nowHm, open: last.close, high: curPx, low: curPx, close: curPx, volume: 0, oi: peLive });
-          }
-        }
-      }
+      anchorLiveOiBar(rec, 'CE', ceLive, Number(ceQ.last_price || 0), Number(ceQ.ohlc?.open || 0));
+      anchorLiveOiBar(rec, 'PE', peLive, Number(peQ.last_price || 0), Number(peQ.ohlc?.open || 0));
     }
 
     const atmStrike = Number(strikes[atmIdx]?.strike || 0);

@@ -95,15 +95,17 @@ export function enrichChainWithGreeksAndTheta(rows, spot, dte, vix = 0) {
     const ceG = calcGreeks(spot, r.strike, dte, ceSigma);
     const peG = calcGreeks(spot, r.strike, dte, peSigma);
 
-    const callDelta = r.callDelta !== undefined && givenCeIv > 0 ? r.callDelta : ceG.callDelta;
-    const callGamma = r.callGamma !== undefined && givenCeIv > 0 ? r.callGamma : ceG.gamma;
-    const callTheta = r.callTheta !== undefined && givenCeIv > 0 ? r.callTheta : ceG.callTheta;
-    const callVega = r.callVega !== undefined && givenCeIv > 0 ? r.callVega : ceG.vega;
+    // Solve Greeks uniformly from live (LTP, spot, strike, dte) across ALL brokers so Kite, Dhan & NSE match identically;
+    // fall back to broker-supplied Greeks only when LTP is 0.
+    const callDelta = r.callLTP > 0 ? ceG.callDelta : (r.callDelta ?? ceG.callDelta);
+    const callGamma = r.callLTP > 0 ? ceG.gamma : (r.callGamma ?? ceG.gamma);
+    const callTheta = r.callLTP > 0 ? ceG.callTheta : (r.callTheta ?? ceG.callTheta);
+    const callVega = r.callLTP > 0 ? ceG.vega : (r.callVega ?? ceG.vega);
 
-    const putDelta = r.putDelta !== undefined && givenPeIv > 0 ? r.putDelta : peG.putDelta;
-    const putGamma = r.putGamma !== undefined && givenPeIv > 0 ? r.putGamma : peG.gamma;
-    const putTheta = r.putTheta !== undefined && givenPeIv > 0 ? r.putTheta : peG.putTheta;
-    const putVega = r.putVega !== undefined && givenPeIv > 0 ? r.putVega : peG.vega;
+    const putDelta = r.putLTP > 0 ? peG.putDelta : (r.putDelta ?? peG.putDelta);
+    const putGamma = r.putLTP > 0 ? peG.gamma : (r.putGamma ?? peG.gamma);
+    const putTheta = r.putLTP > 0 ? peG.putTheta : (r.putTheta ?? peG.putTheta);
+    const putVega = r.putLTP > 0 ? peG.vega : (r.putVega ?? peG.vega);
 
     const thetaInfo = computeStrikeThetaInfo(
       spot,
@@ -198,6 +200,46 @@ export function splitHistoricalOiBars(rawBars, latestSessionDate = '') {
     }
   }
   return { prevDayOI, todayBars, allBars: parsed, sessionDate: targetDate };
+}
+
+/**
+ * Shared live 5m OI bar anchor used by ALL connectors (Kite MCP & DhanHQ v2):
+ * updates BOTH todayBars (`ceBars`/`peBars`) and multi-day `ceAllBars`/`peAllBars`
+ * during active market hours so live velocity & chart signals stay zero-delay and identical.
+ */
+export function anchorLiveOiBar(rec, side, liveOI, livePx = 0, openPx = 0, closeHm = '15:30', nowMs = Date.now()) {
+  if (!rec || !(liveOI > 0)) return;
+  const bucketSec = Math.floor(nowMs / 300000) * 300;
+  const { date: nowDate, hm: nowHm } = istParts(bucketSec * 1000);
+  if (rec.sessionDate !== nowDate || nowHm < '09:15' || nowHm > closeHm) return;
+
+  const updateList = (list) => {
+    const px = Number(livePx || 0);
+    if (!Array.isArray(list) || !list.length) {
+      const o = Number(openPx || px);
+      return [{ timeSec: bucketSec, date: nowDate, hm: nowHm, open: o, high: Math.max(o, px), low: Math.min(o, px), close: px, volume: 0, oi: liveOI }];
+    }
+    const last = list[list.length - 1];
+    if (last.date !== nowDate) return list;
+    const curPx = px || last.close;
+    if (last.timeSec === bucketSec) {
+      last.oi = liveOI;
+      last.close = curPx;
+      last.high = Math.max(last.high, curPx);
+      last.low = Math.min(last.low, curPx);
+    } else if (bucketSec > last.timeSec) {
+      list.push({ timeSec: bucketSec, date: nowDate, hm: nowHm, open: last.close, high: curPx, low: curPx, close: curPx, volume: 0, oi: liveOI });
+    }
+    return list;
+  };
+
+  if (side === 'CE') {
+    rec.ceBars = updateList(rec.ceBars);
+    rec.ceAllBars = updateList(rec.ceAllBars);
+  } else {
+    rec.peBars = updateList(rec.peBars);
+    rec.peAllBars = updateList(rec.peAllBars);
+  }
 }
 
 /**

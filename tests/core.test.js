@@ -828,4 +828,41 @@ test('Connector/Analysis separation: Kite and Dhan produce identical signals, PC
     dhanOut.analytics.candles.map((c) => c.signalTag || null),
     kiteOut.analytics.candles.map((c) => c.signalTag || null)
   );
+  // Uniform Black-Scholes Greeks parity across Kite & Dhan
+  assert.equal(dhanOut.optionChain[0].callDelta, kiteOut.optionChain[0].callDelta);
+  assert.equal(dhanOut.optionChain[0].callTheta, kiteOut.optionChain[0].callTheta);
+  assert.equal(dhanOut.optionChain[0].putDelta, kiteOut.optionChain[0].putDelta);
+});
+
+test('anchorLiveOiBar updates both todayBars and allBars in-session, and Dhan never caches empty 429 OI maps', async () => {
+  const { anchorLiveOiBar } = await import('../server/oiAnalytics.js');
+  const { DhanClient } = await import('../server/dhanClient.js');
+
+  const nowMs = new Date('2027-01-01T10:02:00+05:30').getTime();
+  const prevSec = Math.floor(new Date('2027-01-01T09:55:00+05:30').getTime() / 1000);
+  const rec = {
+    sessionDate: '2027-01-01',
+    ceBars: [{ timeSec: prevSec, date: '2027-01-01', hm: '09:55', open: 100, high: 105, low: 98, close: 102, volume: 100, oi: 200000 }],
+    ceAllBars: [{ timeSec: prevSec, date: '2027-01-01', hm: '09:55', open: 100, high: 105, low: 98, close: 102, volume: 100, oi: 200000 }],
+  };
+  anchorLiveOiBar(rec, 'CE', 245000, 108, 100, '15:30', nowMs);
+  assert.equal(rec.ceBars.length, 2);
+  assert.equal(rec.ceAllBars.length, 2);
+  assert.equal(rec.ceAllBars[1].oi, 245000);
+
+  // Verify DhanClient.fetchBandIntradayOi returns empty Map and does NOT poison bandOiCache if intraday fails
+  const dc = new DhanClient();
+  dc.clientId = '1100000001';
+  dc.accessToken = 'dummy.jwt.token';
+  dc.scripLoadedAt = Date.now();
+  dc.equityScripMap.set('NIFTY', 13);
+  dc.optionsScripMap.set('NIFTY:2027-01-05:25300:CE', { scrip: 44014, seg: 'NSE_FNO', instrument: 'OPTIDX' });
+  dc.fetchIntradayCandlesBySpec = async () => {
+    throw new Error('HTTP 429 RL001');
+  };
+  const emptyRes = await dc.fetchBandIntradayOi('NIFTY', '2027-01-05', {
+    data: { last_price: 25300, oc: { '25300': { ce: { oi: 100000 }, pe: { oi: 100000 } } } },
+  });
+  assert.equal(emptyRes.size, 0);
+  assert.equal(dc.bandOiCache.size, 0);
 });

@@ -12,7 +12,7 @@ import os from 'os';
 import path from 'path';
 import { analyzeFuturesOrderFlow } from './futuresService.js';
 import { isMcxSymbol, MCX_SPECS } from './mcxService.js';
-import { splitHistoricalOiBars } from './oiAnalytics.js';
+import { anchorLiveOiBar, splitHistoricalOiBars } from './oiAnalytics.js';
 
 const DHAN_BASE = 'https://api.dhan.co/v2';
 const DHAN_SCRIP_MASTER_URL = 'https://images.dhan.co/api-data/api-scrip-master.csv';
@@ -238,12 +238,16 @@ export class DhanClient {
     this.expiryCache = new Map();
     this.optionChainCache = new Map();
     this.bandOiCache = new Map();
+    this.bandOiPromises = new Map();
+    this.spotVixCache = new Map();
     this.vixCache = { ts: 0, value: 0 };
-    // Global serialized rate-limit gates matching DhanHQ v2 quotas (1 req/3s optionchain, 1 req/1s marketfeed)
+    // Global serialized rate-limit gates matching DhanHQ v2 quotas (1 req/3s optionchain, 1 req/1s marketfeed, 5 req/s intraday)
     this.ocRateQueue = Promise.resolve();
     this.lastOcCallAt = 0;
     this.quoteRateQueue = Promise.resolve();
     this.lastQuoteCallAt = 0;
+    this.intradayRateQueue = Promise.resolve();
+    this.lastIntradayCallAt = 0;
     this.loadLocal();
   }
 
@@ -352,8 +356,10 @@ export class DhanClient {
   }
 
   async throttleCall(kind, minGapMs, fn) {
-    const queueKey = kind === 'oc' ? 'ocRateQueue' : 'quoteRateQueue';
-    const tsKey = kind === 'oc' ? 'lastOcCallAt' : 'lastQuoteCallAt';
+    const queueKey =
+      kind === 'oc' ? 'ocRateQueue' : kind === 'intraday' ? 'intradayRateQueue' : 'quoteRateQueue';
+    const tsKey =
+      kind === 'oc' ? 'lastOcCallAt' : kind === 'intraday' ? 'lastIntradayCallAt' : 'lastQuoteCallAt';
     const run = this[queueKey].then(async () => {
       const waitMs = minGapMs - (Date.now() - this[tsKey]);
       if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
@@ -532,22 +538,31 @@ export class DhanClient {
   }
 
   /**
-   * Fetches live India VIX (Dhan IDX_I security ID 21), cached 15 seconds.
+   * Fetches official underlying spot quote (for true exchange prevClose) AND live India VIX (IDX_I #21)
+   * in a single `/v2/marketfeed/quote` call, cached 15s per symbol.
    */
-  async getIndiaVix() {
-    if (!this.isConfigured()) return 0;
-    if (this.vixCache.value > 0 && Date.now() - this.vixCache.ts < 15_000) {
-      return this.vixCache.value;
+  async getSpotAndVix(symbol = 'NIFTY') {
+    const upperSym = String(symbol || 'NIFTY').toUpperCase().trim();
+    if (!this.isConfigured()) return { spot: 0, prevClose: 0, vix: 0 };
+    const cached = this.spotVixCache.get(upperSym);
+    if (cached && Date.now() - cached.ts < 15_000) {
+      return cached.data;
     }
     try {
+      const resolved = await this.resolveSecurity(upperSym);
+      const body = { IDX_I: [21] };
+      if (resolved) {
+        if (!body[resolved.chartSeg]) body[resolved.chartSeg] = [];
+        if (!body[resolved.chartSeg].includes(resolved.scrip)) body[resolved.chartSeg].push(resolved.scrip);
+      }
       const json = await this.throttleCall('quote', 1100, async () => {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 6000);
+        const timer = setTimeout(() => ctrl.abort(), 7000);
         try {
-          const res = await fetch(`${DHAN_BASE}/marketfeed/ltp`, {
+          const res = await fetch(`${DHAN_BASE}/marketfeed/quote`, {
             method: 'POST',
             headers: this.getHeaders(),
-            body: JSON.stringify({ IDX_I: [21] }),
+            body: JSON.stringify(body),
             signal: ctrl.signal,
           });
           if (!res.ok) return null;
@@ -556,21 +571,37 @@ export class DhanClient {
           clearTimeout(timer);
         }
       });
-      const val = Number(json?.data?.IDX_I?.['21']?.last_price || 0);
-      if (val > 0) {
-        this.vixCache = { ts: Date.now(), value: Number(val.toFixed(2)) };
+      const vixQ = json?.data?.IDX_I?.['21'];
+      const vixVal = Number(vixQ?.last_price || 0);
+      if (vixVal > 0) this.vixCache = { ts: Date.now(), value: Number(vixVal.toFixed(2)) };
+
+      const spotQ = resolved ? json?.data?.[resolved.chartSeg]?.[String(resolved.scrip)] : null;
+      const spot = Number(spotQ?.last_price || 0);
+      const netChg = Number(spotQ?.net_change);
+      const rawClose = Number(spotQ?.ohlc?.close || 0);
+      let prevClose = rawClose;
+      if (Number.isFinite(netChg) && netChg !== 0 && spot > 0) {
+        prevClose = Number((spot - netChg).toFixed(2));
       }
-      return this.vixCache.value;
+
+      const data = { spot, prevClose: prevClose > 0 ? prevClose : 0, vix: this.vixCache.value || 0 };
+      this.spotVixCache.set(upperSym, { ts: Date.now(), data });
+      return data;
     } catch {
-      return this.vixCache.value || 0;
+      return cached?.data || { spot: 0, prevClose: 0, vix: this.vixCache.value || 0 };
     }
+  }
+
+  async getIndiaVix() {
+    const res = await this.getSpotAndVix('NIFTY');
+    return res.vix;
   }
 
   /**
    * Fetches real 5-day 5-minute historical OI bars for the ATM±4 strikes via DhanHQ v2
-   * (`POST /v2/charts/intraday` with `oi: true`) — cached 5 minutes per (symbol, expiry, atmStrike) —
-   * and returns the exact same `intradayByStrike` Map format as Kite MCP so `oiAnalytics.js`
-   * produces identical Trend Meter, Momentum Regime, Writer Cards & Chart Signals on both feeds!
+   * (`POST /v2/charts/intraday` with `oi: true`) — strictly paced under Dhan's 5 req/s quota,
+   * deduplicated in-flight, cached 5 minutes only when non-empty — and returns the EXACT same
+   * `intradayByStrike` Map format as Kite MCP so `oiAnalytics.js` produces identical signals!
    */
   async fetchBandIntradayOi(symbol, expiryIso, dhanRaw) {
     const out = new Map();
@@ -602,88 +633,113 @@ export class DhanClient {
     let baseMap = cached && Date.now() - cached.ts < 5 * 60 * 1000 ? cached.map : null;
 
     if (!baseMap) {
-      const { optionsMap } = await this.ensureScripMaster();
-      baseMap = new Map();
-      const tasks = [];
-      for (const s of bandSlice) {
-        const strikeKey = Number.isInteger(s.strike) ? String(s.strike) : String(Number(s.strike.toFixed(2)));
-        const ceMeta = optionsMap.get(`${upperSym}:${expiryIso}:${strikeKey}:CE`);
-        const peMeta = optionsMap.get(`${upperSym}:${expiryIso}:${strikeKey}:PE`);
-        if (ceMeta) tasks.push({ strike: s.strike, side: 'CE', meta: ceMeta });
-        if (peMeta) tasks.push({ strike: s.strike, side: 'PE', meta: peMeta });
-      }
+      if (!this.bandOiPromises.has(cacheKey)) {
+        const loadPromise = (async () => {
+          const { optionsMap } = await this.ensureScripMaster();
+          const built = new Map();
+          const tasks = [];
+          for (const s of bandSlice) {
+            const strikeKey = Number.isInteger(s.strike) ? String(s.strike) : String(Number(s.strike.toFixed(2)));
+            const ceMeta = optionsMap.get(`${upperSym}:${expiryIso}:${strikeKey}:CE`);
+            const peMeta = optionsMap.get(`${upperSym}:${expiryIso}:${strikeKey}:PE`);
+            if (ceMeta) tasks.push({ strike: s.strike, side: 'CE', meta: ceMeta });
+            if (peMeta) tasks.push({ strike: s.strike, side: 'PE', meta: peMeta });
+          }
 
-      const fetchOne = async (t) => {
-        try {
-          const hist = await this.fetchIntradayCandlesBySpec(t.meta, `${upperSym}-${t.strike}-${t.side}`, '5m', true);
-          const rows = (hist?.fullCandles || []).map((b) => ({
-            date: new Date(b.time * 1000).toISOString(),
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volume,
-            oi: b.oi,
-          }));
-          return { strike: t.strike, side: t.side, split: splitHistoricalOiBars(rows) };
-        } catch {
-          return { strike: t.strike, side: t.side, split: { prevDayOI: null, todayBars: [], allBars: [], sessionDate: '' } };
-        }
-      };
+          let hasAnyBars = false;
+          // Sequentially paced via global 230ms intraday throttle (~4.3 req/s, zero RL001 429s)
+          for (const t of tasks) {
+            let split = { prevDayOI: null, todayBars: [], allBars: [], sessionDate: '' };
+            try {
+              const hist = await this.fetchIntradayCandlesBySpec(t.meta, `${upperSym}-${t.strike}-${t.side}`, '5m', true);
+              const rows = (hist?.fullCandles || []).map((b) => ({
+                date: new Date(b.time * 1000).toISOString(),
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                close: b.close,
+                volume: b.volume,
+                oi: b.oi,
+              }));
+              split = splitHistoricalOiBars(rows);
+              if (split.allBars.length > 0) hasAnyBars = true;
+            } catch {
+              // skip unavailable strike without poisoning cache
+            }
+            if (!built.has(t.strike)) {
+              built.set(t.strike, {
+                cePrevOI: null,
+                pePrevOI: null,
+                ceBars: [],
+                peBars: [],
+                ceAllBars: [],
+                peAllBars: [],
+                sessionDate: split.sessionDate || '',
+              });
+            }
+            const rec = built.get(t.strike);
+            if (t.side === 'CE') {
+              rec.cePrevOI = split.prevDayOI;
+              rec.ceBars = split.todayBars;
+              rec.ceAllBars = split.allBars;
+              if (!rec.sessionDate && split.sessionDate) rec.sessionDate = split.sessionDate;
+            } else {
+              rec.pePrevOI = split.prevDayOI;
+              rec.peBars = split.todayBars;
+              rec.peAllBars = split.allBars;
+              if (!rec.sessionDate && split.sessionDate) rec.sessionDate = split.sessionDate;
+            }
+          }
 
-      // Fetch in batches of 4 to stay fast (~1s total) and gentle on Dhan's intraday endpoint
-      const results = [];
-      for (let i = 0; i < tasks.length; i += 4) {
-        const batch = await Promise.all(tasks.slice(i, i + 4).map(fetchOne));
-        results.push(...batch);
+          // Only cache when real historical bars actually loaded — never cache empty 429 failures!
+          if (hasAnyBars) {
+            this.bandOiCache.set(cacheKey, { ts: Date.now(), map: built });
+            if (this.bandOiCache.size > 24) {
+              const oldest = this.bandOiCache.keys().next().value;
+              if (oldest !== undefined) this.bandOiCache.delete(oldest);
+            }
+            return built;
+          }
+          return new Map();
+        })().finally(() => {
+          this.bandOiPromises.delete(cacheKey);
+        });
+        this.bandOiPromises.set(cacheKey, loadPromise);
       }
-
-      for (const r of results) {
-        if (!baseMap.has(r.strike)) {
-          baseMap.set(r.strike, {
-            cePrevOI: null,
-            pePrevOI: null,
-            ceBars: [],
-            peBars: [],
-            ceAllBars: [],
-            peAllBars: [],
-            sessionDate: r.split.sessionDate || '',
-          });
-        }
-        const rec = baseMap.get(r.strike);
-        if (r.side === 'CE') {
-          rec.cePrevOI = r.split.prevDayOI;
-          rec.ceBars = r.split.todayBars;
-          rec.ceAllBars = r.split.allBars;
-          if (!rec.sessionDate && r.split.sessionDate) rec.sessionDate = r.split.sessionDate;
-        } else {
-          rec.pePrevOI = r.split.prevDayOI;
-          rec.peBars = r.split.todayBars;
-          rec.peAllBars = r.split.allBars;
-          if (!rec.sessionDate && r.split.sessionDate) rec.sessionDate = r.split.sessionDate;
-        }
-      }
-
-      if (baseMap.size > 0) {
-        this.bandOiCache.set(cacheKey, { ts: Date.now(), map: baseMap });
-        if (this.bandOiCache.size > 24) {
-          const oldest = this.bandOiCache.keys().next().value;
-          if (oldest !== undefined) this.bandOiCache.delete(oldest);
-        }
-      }
+      baseMap = await this.bandOiPromises.get(cacheKey);
     }
 
-    // Clone & anchor fresh live OI from the current option chain snapshot (zero delay!)
+    if (!baseMap || baseMap.size === 0) return out;
+
+    const closeHm = isMcxSymbol(upperSym) ? '23:30' : '15:30';
+    // Clone, attach depth quotes & anchor fresh live 5m OI bar identically to Kite MCP
     for (const s of bandSlice) {
       const rec = baseMap.get(s.strike);
-      if (!rec) continue;
-      const ceLive = Number(s.node?.ce?.oi || 0);
-      const peLive = Number(s.node?.pe?.oi || 0);
-      out.set(s.strike, {
+      if (!rec || (!rec.ceAllBars?.length && !rec.peAllBars?.length)) continue;
+      const ceNode = s.node?.ce || {};
+      const peNode = s.node?.pe || {};
+      const ceLive = Number(ceNode.oi || 0);
+      const peLive = Number(peNode.oi || 0);
+      const cloned = {
         ...rec,
+        ceBars: rec.ceBars.map((b) => ({ ...b })),
+        peBars: rec.peBars.map((b) => ({ ...b })),
+        ceAllBars: rec.ceAllBars.map((b) => ({ ...b })),
+        peAllBars: rec.peAllBars.map((b) => ({ ...b })),
         ceLiveOI: ceLive,
         peLiveOI: peLive,
-      });
+        ceQuote: {
+          buy_quantity: Number(ceNode.top_bid_quantity || 0),
+          sell_quantity: Number(ceNode.top_ask_quantity || 0),
+        },
+        peQuote: {
+          buy_quantity: Number(peNode.top_bid_quantity || 0),
+          sell_quantity: Number(peNode.top_ask_quantity || 0),
+        },
+      };
+      anchorLiveOiBar(cloned, 'CE', ceLive, Number(ceNode.last_price || 0), Number(ceNode.previous_close_price || 0), closeHm);
+      anchorLiveOiBar(cloned, 'PE', peLive, Number(peNode.last_price || 0), Number(peNode.previous_close_price || 0), closeHm);
+      out.set(s.strike, cloned);
     }
     return out;
   }
@@ -937,26 +993,34 @@ export class DhanClient {
     const toIstYmd = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
     const closeTime = mapping.seg === 'MCX_COMM' ? '23:35:00' : '15:35:00';
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    let res;
-    try {
-      res = await fetch(`${DHAN_BASE}/charts/intraday`, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify({
-          securityId: String(mapping.scrip),
-          exchangeSegment: mapping.seg,
-          instrument: mapping.instrument,
-          interval: cfg.interval,
-          oi: Boolean(includeOi),
-          fromDate: `${toIstYmd(from)} 09:00:00`,
-          toDate: `${toIstYmd(now)} ${closeTime}`,
-        }),
-        signal: controller.signal,
+    const doIntradayFetch = async () =>
+      this.throttleCall('intraday', 230, async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        try {
+          return await fetch(`${DHAN_BASE}/charts/intraday`, {
+            method: 'POST',
+            headers: this.getHeaders(),
+            body: JSON.stringify({
+              securityId: String(mapping.scrip),
+              exchangeSegment: mapping.seg,
+              instrument: mapping.instrument,
+              interval: cfg.interval,
+              oi: Boolean(includeOi),
+              fromDate: `${toIstYmd(from)} 09:00:00`,
+              toDate: `${toIstYmd(now)} ${closeTime}`,
+            }),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
       });
-    } finally {
-      clearTimeout(timer);
+
+    let res = await doIntradayFetch();
+    if (res.status === 429) {
+      await new Promise((r) => setTimeout(r, 900));
+      res = await doIntradayFetch();
     }
 
     if (!res.ok) {
