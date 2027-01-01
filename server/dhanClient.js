@@ -12,6 +12,7 @@ import os from 'os';
 import path from 'path';
 import { analyzeFuturesOrderFlow } from './futuresService.js';
 import { isMcxSymbol, MCX_SPECS } from './mcxService.js';
+import { splitHistoricalOiBars } from './oiAnalytics.js';
 
 const DHAN_BASE = 'https://api.dhan.co/v2';
 const DHAN_SCRIP_MASTER_URL = 'https://images.dhan.co/api-data/api-scrip-master.csv';
@@ -42,18 +43,20 @@ function getIstNowParts(now = new Date()) {
 
 /**
  * Parses Dhan's official public scrip master CSV in one pass into:
- *   - equityMap: NSE EQ symbol -> numeric securityId (for NSE stock charts, stock options & F&O movers)
+ *   - equityMap:  NSE EQ symbol -> numeric securityId (for NSE stock charts, stock options & F&O movers)
  *   - futuresMap: underlying symbol -> sorted array of futures contracts (NSE_FNO, BSE_FNO, MCX_COMM)
+ *   - optionsMap: `${underlying}:${expiryIso}:${strike}:${CE|PE}` -> { scrip, seg, instrument }
  */
 export function parseDhanScripMasterCsv(csvText) {
   const equityMap = new Map();
   const futuresMap = new Map();
+  const optionsMap = new Map();
 
   for (const line of String(csvText || '').split(/\r?\n/)) {
     if (!line) continue;
     const isNseEq = line.startsWith('NSE,E,');
-    const isFut = line.startsWith('NSE,D,') || line.startsWith('BSE,D,') || line.startsWith('MCX,M,');
-    if (!isNseEq && !isFut) continue;
+    const isDeriv = line.startsWith('NSE,D,') || line.startsWith('BSE,D,') || line.startsWith('MCX,M,');
+    if (!isNseEq && !isDeriv) continue;
 
     const c = line.split(',');
     const secId = /^\d+$/.test(c[2] || '') ? Number(c[2]) : 0;
@@ -67,22 +70,38 @@ export function parseDhanScripMasterCsv(csvText) {
     }
 
     const inst = c[3];
-    if (inst !== 'FUTIDX' && inst !== 'FUTSTK' && inst !== 'FUTCOM') continue;
     const exch = c[0];
+    const dhanSeg = exch === 'MCX' ? 'MCX_COMM' : exch === 'BSE' ? 'BSE_FNO' : 'NSE_FNO';
+    const tradingSym = String(c[5] || '').trim().toUpperCase();
+    const expiryIso = String(c[8] || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryIso)) continue;
+
+    if (inst === 'OPTIDX' || inst === 'OPTSTK' || inst === 'OPTFUT') {
+      if (exch === 'BSE' && inst !== 'OPTIDX') continue;
+      const optType = String(c[10] || '').trim().toUpperCase();
+      const strikeNum = Number(c[9]);
+      if ((optType !== 'CE' && optType !== 'PE') || !Number.isFinite(strikeNum) || strikeNum <= 0) continue;
+      const strippedOpt = tradingSym.replace(/-[^-]+-[^-]+-(CE|PE)$/i, '').trim();
+      const optUnderlying = (strippedOpt && strippedOpt !== tradingSym ? strippedOpt : String(c[15] || '').trim().toUpperCase()).trim();
+      if (!optUnderlying) continue;
+      const strikeKey = Number.isInteger(strikeNum) ? String(strikeNum) : String(Number(strikeNum.toFixed(2)));
+      optionsMap.set(`${optUnderlying}:${expiryIso}:${strikeKey}:${optType}`, {
+        scrip: secId,
+        seg: dhanSeg,
+        instrument: inst,
+      });
+      continue;
+    }
+
+    if (inst !== 'FUTIDX' && inst !== 'FUTSTK' && inst !== 'FUTCOM') continue;
     // Only keep BSE FUTIDX (SENSEX/BANKEX); skip BSE FUTSTK so NSE_FNO stock futures never mix with BSE_FNO!
     if (exch === 'BSE' && inst !== 'FUTIDX') continue;
-
-    const tradingSym = String(c[5] || '').trim().toUpperCase();
-    const expiryRaw = String(c[8] || '').trim();
-    const expiryIso = expiryRaw.slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryIso)) continue;
 
     // Strip "-Jan2027-FUT" / "-19Jan2027-FUT" suffix so hyphenated stocks like "BAJAJ-AUTO" and "NAM-INDIA" stay intact!
     const stripped = tradingSym.replace(/-[^-]+-FUT$/i, '').trim();
     const underlying = (stripped && stripped !== tradingSym ? stripped : String(c[15] || '').trim().toUpperCase()).trim();
     if (!underlying) continue;
 
-    const dhanSeg = exch === 'MCX' ? 'MCX_COMM' : exch === 'BSE' ? 'BSE_FNO' : 'NSE_FNO';
     const exchPrefix = exch === 'MCX' ? 'MCX' : exch === 'BSE' ? 'BFO' : 'NFO';
     const [yy, mm] = expiryIso.split('-');
     const mon = MONTHS_UPPER[Math.max(0, Math.min(11, Number(mm) - 1))];
@@ -109,7 +128,7 @@ export function parseDhanScripMasterCsv(csvText) {
     list.sort((a, b) => a.expiryIso.localeCompare(b.expiryIso));
   }
 
-  return { equityMap, futuresMap };
+  return { equityMap, futuresMap, optionsMap };
 }
 
 export function parseDhanEquityScripCsv(csvText) {
@@ -213,10 +232,13 @@ export class DhanClient {
     this.persistLocal = false;
     this.equityScripMap = new Map();
     this.futuresScripMap = new Map();
+    this.optionsScripMap = new Map();
     this.scripLoadedAt = 0;
     this.scripPromise = null;
     this.expiryCache = new Map();
     this.optionChainCache = new Map();
+    this.bandOiCache = new Map();
+    this.vixCache = { ts: 0, value: 0 };
     // Global serialized rate-limit gates matching DhanHQ v2 quotas (1 req/3s optionchain, 1 req/1s marketfeed)
     this.ocRateQueue = Promise.resolve();
     this.lastOcCallAt = 0;
@@ -469,7 +491,11 @@ export class DhanClient {
 
   async ensureScripMaster() {
     if (this.equityScripMap.size > 0 && Date.now() - this.scripLoadedAt < SCRIP_CACHE_TTL_MS) {
-      return { equityMap: this.equityScripMap, futuresMap: this.futuresScripMap };
+      return {
+        equityMap: this.equityScripMap,
+        futuresMap: this.futuresScripMap,
+        optionsMap: this.optionsScripMap,
+      };
     }
     if (this.scripPromise) return this.scripPromise;
     this.scripPromise = (async () => {
@@ -483,17 +509,183 @@ export class DhanClient {
         if (parsed.equityMap.size > 0) {
           this.equityScripMap = parsed.equityMap;
           this.futuresScripMap = parsed.futuresMap;
+          this.optionsScripMap = parsed.optionsMap;
           this.scripLoadedAt = Date.now();
         }
-        return { equityMap: this.equityScripMap, futuresMap: this.futuresScripMap };
+        return {
+          equityMap: this.equityScripMap,
+          futuresMap: this.futuresScripMap,
+          optionsMap: this.optionsScripMap,
+        };
       } catch {
-        return { equityMap: this.equityScripMap, futuresMap: this.futuresScripMap };
+        return {
+          equityMap: this.equityScripMap,
+          futuresMap: this.futuresScripMap,
+          optionsMap: this.optionsScripMap,
+        };
       } finally {
         clearTimeout(timer);
         this.scripPromise = null;
       }
     })();
     return this.scripPromise;
+  }
+
+  /**
+   * Fetches live India VIX (Dhan IDX_I security ID 21), cached 15 seconds.
+   */
+  async getIndiaVix() {
+    if (!this.isConfigured()) return 0;
+    if (this.vixCache.value > 0 && Date.now() - this.vixCache.ts < 15_000) {
+      return this.vixCache.value;
+    }
+    try {
+      const json = await this.throttleCall('quote', 1100, async () => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 6000);
+        try {
+          const res = await fetch(`${DHAN_BASE}/marketfeed/ltp`, {
+            method: 'POST',
+            headers: this.getHeaders(),
+            body: JSON.stringify({ IDX_I: [21] }),
+            signal: ctrl.signal,
+          });
+          if (!res.ok) return null;
+          return await res.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+      const val = Number(json?.data?.IDX_I?.['21']?.last_price || 0);
+      if (val > 0) {
+        this.vixCache = { ts: Date.now(), value: Number(val.toFixed(2)) };
+      }
+      return this.vixCache.value;
+    } catch {
+      return this.vixCache.value || 0;
+    }
+  }
+
+  /**
+   * Fetches real 5-day 5-minute historical OI bars for the ATM±4 strikes via DhanHQ v2
+   * (`POST /v2/charts/intraday` with `oi: true`) — cached 5 minutes per (symbol, expiry, atmStrike) —
+   * and returns the exact same `intradayByStrike` Map format as Kite MCP so `oiAnalytics.js`
+   * produces identical Trend Meter, Momentum Regime, Writer Cards & Chart Signals on both feeds!
+   */
+  async fetchBandIntradayOi(symbol, expiryIso, dhanRaw) {
+    const out = new Map();
+    if (!this.isConfigured() || !expiryIso || !dhanRaw) return out;
+    const data = dhanRaw?.data || dhanRaw;
+    const spot = Number(data?.last_price || 0);
+    const oc = data?.oc || {};
+    const strikes = Object.keys(oc)
+      .map((k) => ({ strike: Number(k), node: oc[k] }))
+      .filter((x) => Number.isFinite(x.strike))
+      .sort((a, b) => a.strike - b.strike);
+    if (!strikes.length || !(spot > 0)) return out;
+
+    let atmIdx = 0;
+    let minDiff = Infinity;
+    strikes.forEach((s, i) => {
+      const diff = Math.abs(s.strike - spot);
+      if (diff < minDiff) {
+        minDiff = diff;
+        atmIdx = i;
+      }
+    });
+    const bandSlice = strikes.slice(Math.max(0, atmIdx - 4), atmIdx + 5);
+    const atmStrike = strikes[atmIdx].strike;
+    const upperSym = String(symbol || 'NIFTY').toUpperCase().trim();
+    const cacheKey = `${upperSym}:${expiryIso}:${atmStrike}`;
+
+    const cached = this.bandOiCache.get(cacheKey);
+    let baseMap = cached && Date.now() - cached.ts < 5 * 60 * 1000 ? cached.map : null;
+
+    if (!baseMap) {
+      const { optionsMap } = await this.ensureScripMaster();
+      baseMap = new Map();
+      const tasks = [];
+      for (const s of bandSlice) {
+        const strikeKey = Number.isInteger(s.strike) ? String(s.strike) : String(Number(s.strike.toFixed(2)));
+        const ceMeta = optionsMap.get(`${upperSym}:${expiryIso}:${strikeKey}:CE`);
+        const peMeta = optionsMap.get(`${upperSym}:${expiryIso}:${strikeKey}:PE`);
+        if (ceMeta) tasks.push({ strike: s.strike, side: 'CE', meta: ceMeta });
+        if (peMeta) tasks.push({ strike: s.strike, side: 'PE', meta: peMeta });
+      }
+
+      const fetchOne = async (t) => {
+        try {
+          const hist = await this.fetchIntradayCandlesBySpec(t.meta, `${upperSym}-${t.strike}-${t.side}`, '5m', true);
+          const rows = (hist?.fullCandles || []).map((b) => ({
+            date: new Date(b.time * 1000).toISOString(),
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+            oi: b.oi,
+          }));
+          return { strike: t.strike, side: t.side, split: splitHistoricalOiBars(rows) };
+        } catch {
+          return { strike: t.strike, side: t.side, split: { prevDayOI: null, todayBars: [], allBars: [], sessionDate: '' } };
+        }
+      };
+
+      // Fetch in batches of 4 to stay fast (~1s total) and gentle on Dhan's intraday endpoint
+      const results = [];
+      for (let i = 0; i < tasks.length; i += 4) {
+        const batch = await Promise.all(tasks.slice(i, i + 4).map(fetchOne));
+        results.push(...batch);
+      }
+
+      for (const r of results) {
+        if (!baseMap.has(r.strike)) {
+          baseMap.set(r.strike, {
+            cePrevOI: null,
+            pePrevOI: null,
+            ceBars: [],
+            peBars: [],
+            ceAllBars: [],
+            peAllBars: [],
+            sessionDate: r.split.sessionDate || '',
+          });
+        }
+        const rec = baseMap.get(r.strike);
+        if (r.side === 'CE') {
+          rec.cePrevOI = r.split.prevDayOI;
+          rec.ceBars = r.split.todayBars;
+          rec.ceAllBars = r.split.allBars;
+          if (!rec.sessionDate && r.split.sessionDate) rec.sessionDate = r.split.sessionDate;
+        } else {
+          rec.pePrevOI = r.split.prevDayOI;
+          rec.peBars = r.split.todayBars;
+          rec.peAllBars = r.split.allBars;
+          if (!rec.sessionDate && r.split.sessionDate) rec.sessionDate = r.split.sessionDate;
+        }
+      }
+
+      if (baseMap.size > 0) {
+        this.bandOiCache.set(cacheKey, { ts: Date.now(), map: baseMap });
+        if (this.bandOiCache.size > 24) {
+          const oldest = this.bandOiCache.keys().next().value;
+          if (oldest !== undefined) this.bandOiCache.delete(oldest);
+        }
+      }
+    }
+
+    // Clone & anchor fresh live OI from the current option chain snapshot (zero delay!)
+    for (const s of bandSlice) {
+      const rec = baseMap.get(s.strike);
+      if (!rec) continue;
+      const ceLive = Number(s.node?.ce?.oi || 0);
+      const peLive = Number(s.node?.pe?.oi || 0);
+      out.set(s.strike, {
+        ...rec,
+        ceLiveOI: ceLive,
+        peLiveOI: peLive,
+      });
+    }
+    return out;
   }
 
   /**
@@ -588,11 +780,16 @@ export class DhanClient {
         if (!sym || !q) continue;
         const lastPrice = Number(q.last_price || 0);
         const netChg = Number(q.net_change);
-        // After market close Dhan may set ohlc.close = last_price, so derive true prevClose from net_change when non-zero
-        const prevClose =
-          Number.isFinite(netChg) && netChg !== 0 && lastPrice > 0
-            ? Number((lastPrice - netChg).toFixed(2))
-            : Number(q.ohlc?.close || 0);
+        const rawClose = Number(q.ohlc?.close || 0);
+        const rawOpen = Number(q.ohlc?.open || 0);
+        // Priority: (1) true prevClose from non-zero net_change, (2) ohlc.close if distinct from last_price,
+        // (3) after 15:30 IST Dhan resets net_change=0 & ohlc.close=last_price, so fall back to ohlc.open for real day move!
+        let prevClose = rawClose;
+        if (Number.isFinite(netChg) && netChg !== 0 && lastPrice > 0) {
+          prevClose = Number((lastPrice - netChg).toFixed(2));
+        } else if (lastPrice > 0 && Math.abs(lastPrice - rawClose) < 1e-6 && rawOpen > 0 && Math.abs(lastPrice - rawOpen) > 1e-6) {
+          prevClose = rawOpen;
+        }
         quotesOut[`NSE:${sym}`] = {
           last_price: lastPrice,
           volume: Number(q.volume || 0),

@@ -9,6 +9,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.2.1',
+    date: '01 Jan 2027',
+    highlights: [
+      'CLEAN CONNECTOR vs ANALYSIS SEPARATION (IDENTICAL SIGNALS ON KITE & DHAN): refactored Kite MCP, DhanHQ v2, and NSE MCP into pure data connectors that all feed one single source-agnostic analysis pipeline (buildCanonicalOptionSnapshot -> oiAnalytics). Switching brokers no longer changes the Trend Meter, Momentum Banner, Call/Put Writers, PCR, Max Pain, or Chart Indicators',
+      'DHAN 5-MINUTE HISTORICAL OPTION OI BARS + LIVE INDIA VIX: DhanHQ v2 now indexes all OPTIDX/OPTSTK/OPTFUT security IDs from Dhan\'s scrip master CSV, fetches real 5-day 5m historical OI bars for ATM±4 strikes (same window as Kite MCP), and fetches live India VIX (IDX_I #21) so Dhan produces the exact same last-15m velocity, writer entry times, and chart signals as Kite',
+      'FIXED POST-CLOSE +0.00% F&O MOVERS ON DHAN: when Dhan resets ohlc.close = last_price and net_change = 0 after 15:30 IST, batch quotes now fall back to session open and rankFnoMovers excludes flat 0.00% stocks from Top Bullish',
+    ],
+  },
+  {
     version: '2.2.0',
     date: '01 Jan 2027',
     highlights: [

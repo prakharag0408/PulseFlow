@@ -633,10 +633,16 @@ export function createBridgeApp(port = 8787) {
           },
         });
       }
+      const [vix, intradayByStrike] = await Promise.all([
+        dhanClient.getIndiaVix().catch(() => 0),
+        dhanClient.fetchBandIntradayOi(symbol, data.expiry, data.raw).catch(() => new Map()),
+      ]);
       const normalized = normalizeDhanOptionChain(data.raw, data.expiry, 15, {
         symbol,
         lotSize,
         prevClose: chartPayload?.prevClose,
+        vix,
+        intradayByStrike,
         spotCandles: chartPayload?.candles,
       });
       res.json({ ok: Boolean(normalized), source: 'dhan-data-api', symbol, expiry: data.expiry, normalized });

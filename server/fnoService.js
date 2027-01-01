@@ -91,7 +91,7 @@ export function rankFnoMovers(quotesMap) {
   const sortedAsc = [...rankPool].sort((a, b) => a.changePct - b.changePct);
 
   return {
-    bullish: sortedDesc.filter((r) => r.changePct >= 0).slice(0, 5).map((r) => toMover(r, 'BULLISH')),
+    bullish: sortedDesc.filter((r) => r.changePct > 0).slice(0, 5).map((r) => toMover(r, 'BULLISH')),
     bearish: sortedAsc.filter((r) => r.changePct < 0).slice(0, 5).map((r) => toMover(r, 'BEARISH')),
     liquidCount: activeRows.length,
     totalFO: rows.length,

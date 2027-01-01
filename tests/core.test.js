@@ -724,3 +724,108 @@ test('analyzeMarketFlow keeps real multi-day 5m OI data & non-zero signal metric
   assert.ok(Number.isFinite(safeDhan.optionChain[0].callDelta));
   assert.ok(Number.isFinite(safeDhan.optionChain[0].callTheta));
 });
+
+test('Connector/Analysis separation: Kite and Dhan produce identical signals, PCR, VIX, Trend Meter & chart indicators', async () => {
+  const { buildCanonicalOptionSnapshot, normalizeDhanOptionChain } = await import('../server/optionChainNormalizer.js');
+  const { parseDhanScripMasterCsv } = await import('../server/dhanClient.js');
+
+  // 1. Verify Dhan scrip master indexes OPTIDX / OPTFUT security IDs for 5m historical option OI bars
+  const optCsv = [
+    'NSE,D,35028,OPTIDX,0,NIFTY-Jan2027-25300-CE,65.0,NIFTY 05 JAN 25300 CALL,2027-01-05 15:30:00,25300.00000,CE,0.05,W,OP,,',
+    'NSE,D,35029,OPTIDX,0,NIFTY-Jan2027-25300-PE,65.0,NIFTY 05 JAN 25300 PUT,2027-01-05 15:30:00,25300.00000,PE,0.05,W,OP,,',
+    'MCX,M,588647,OPTFUT,0,CRUDEOIL-15Jan2027-9150-CE,1.0,CRUDEOIL 15 JAN 9150 CALL,2027-01-15 23:30:00,9150.00000,CE,10.0,M,OPTFUT,2,CRUDEOIL',
+  ].join('\n');
+  const parsed = parseDhanScripMasterCsv(optCsv);
+  assert.equal(parsed.optionsMap.get('NIFTY:2027-01-05:25300:CE')?.scrip, 35028);
+  assert.equal(parsed.optionsMap.get('NIFTY:2027-01-05:25300:PE')?.scrip, 35029);
+  assert.equal(parsed.optionsMap.get('CRUDEOIL:2027-01-15:9150:CE')?.seg, 'MCX_COMM');
+
+  // 2. Verify Kite (buildCanonicalOptionSnapshot) and Dhan (normalizeDhanOptionChain) produce identical analytics
+  const t0 = Math.floor(new Date('2027-01-01T09:15:00+05:30').getTime() / 1000);
+  const spotCandles = [];
+  const ceBars = [];
+  const peBars = [];
+  for (let i = 0; i < 12; i++) {
+    const t = t0 + i * 300;
+    const px = 25320 - i * 8;
+    spotCandles.push({ time: t, open: px + 4, high: px + 6, low: px - 4, close: px, volume: 10000 });
+    ceBars.push({ timeSec: t, date: '2027-01-01', hm: `09:${15 + i * 5}`, open: 100, high: 105, low: 90, close: 95, volume: 5000, oi: 200000 + i * 8000 });
+    peBars.push({ timeSec: t, date: '2027-01-01', hm: `09:${15 + i * 5}`, open: 110, high: 130, low: 105, close: 125, volume: 5000, oi: 350000 - i * 25000 });
+  }
+  const intradayByStrike = new Map([
+    [
+      25300,
+      {
+        cePrevOI: 180000,
+        pePrevOI: 380000,
+        ceBars,
+        peBars,
+        ceAllBars: ceBars,
+        peAllBars: peBars,
+        ceLiveOI: 288000,
+        peLiveOI: 75000,
+      },
+    ],
+  ]);
+
+  const kiteOut = buildCanonicalOptionSnapshot({
+    source: 'kite',
+    symbol: 'NIFTY',
+    expiry: '2027-01-05',
+    spot: 25232,
+    prevClose: 25260,
+    vix: 13.28,
+    lotSize: 65,
+    rawRows: [
+      {
+        strike: 25300,
+        isATM: true,
+        isMaxPain: false,
+        callOI: 288000,
+        callChgOI: 108000,
+        callVol: 50000,
+        callLTP: 95,
+        callOpen: 100,
+        callPriceChg: -5,
+        putOI: 75000,
+        putChgOI: -305000,
+        putVol: 60000,
+        putLTP: 125,
+        putOpen: 110,
+        putPriceChg: 15,
+        strikePCR: 0.26,
+      },
+    ],
+    intradayByStrike,
+    spotCandles,
+    strikeCount: 15,
+  });
+
+  const dhanOut = normalizeDhanOptionChain(
+    {
+      data: {
+        last_price: 25232,
+        oc: {
+          '25300': {
+            ce: { oi: 288000, previous_oi: 180000, volume: 50000, last_price: 95, previous_close_price: 100 },
+            pe: { oi: 75000, previous_oi: 380000, volume: 60000, last_price: 125, previous_close_price: 110 },
+          },
+        },
+      },
+    },
+    '2027-01-05',
+    15,
+    { symbol: 'NIFTY', lotSize: 65, prevClose: 25260, vix: 13.28, intradayByStrike, spotCandles }
+  );
+
+  assert.equal(dhanOut.vix, kiteOut.vix);
+  assert.equal(dhanOut.pcr, kiteOut.pcr);
+  assert.equal(dhanOut.maxPain, kiteOut.maxPain);
+  assert.equal(dhanOut.analytics.regime, kiteOut.analytics.regime);
+  assert.equal(dhanOut.analytics.speedMultiple, kiteOut.analytics.speedMultiple);
+  assert.deepEqual(dhanOut.analytics.trendMeter, kiteOut.analytics.trendMeter);
+  assert.deepEqual(
+    dhanOut.analytics.candles.map((c) => c.signalTag || null),
+    kiteOut.analytics.candles.map((c) => c.signalTag || null)
+  );
+});

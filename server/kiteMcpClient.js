@@ -10,14 +10,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import readline from 'readline';
-import { computeMaxPain, estimateDaysToExpiry } from './quant.js';
 import { nseClient } from './nseClient.js';
-import {
-  analyzeMarketFlow,
-  enrichChainWithGreeksAndTheta,
-  recordRollingBandPoint,
-  splitHistoricalOiBars,
-} from './oiAnalytics.js';
+import { splitHistoricalOiBars } from './oiAnalytics.js';
+import { buildCanonicalOptionSnapshot } from './optionChainNormalizer.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -603,9 +598,6 @@ export class KiteMcpClient {
       }
     }
 
-    const dte = estimateDaysToExpiry(expiry);
-    let totalCallOI = 0;
-    let totalPutOI = 0;
     const atmStrike = Number(strikes[atmIdx]?.strike || 0);
 
     const rawRows = calcSlice.map((s) => {
@@ -614,8 +606,6 @@ export class KiteMcpClient {
       const peQ = (s.put?.id && quotes[s.put.id]) || {};
       const callOI = Number(ceQ.oi || 0);
       const putOI = Number(peQ.oi || 0);
-      totalCallOI += callOI;
-      totalPutOI += putOI;
 
       const hist = intradayByStrike.get(strike);
       const nseChg = nseChgByStrike.get(strike);
@@ -673,64 +663,24 @@ export class KiteMcpClient {
       };
     });
 
-    const fullRows = enrichChainWithGreeksAndTheta(rawRows, spot, dte, vix);
-    const maxPain = computeMaxPain(fullRows);
-    fullRows.forEach((r) => { r.isMaxPain = r.strike === maxPain; });
-
-    const dispAtm = fullRows.findIndex((r) => r.strike === atmStrike);
-    const half = Math.floor(strikeCount / 2);
-    const dispStart = Math.max(0, (dispAtm >= 0 ? dispAtm : 0) - half);
-    const displayedRows = fullRows.slice(dispStart, dispStart + strikeCount);
-
-    // Ensure MAX Θ badge highlights the top theta-carry strike among displayed rows
-    if (displayedRows.length && !displayedRows.some((r) => r.isMaxTheta)) {
-      let bestRow = displayedRows[0];
-      for (const r of displayedRows) {
-        if ((r.thetaPoolLakhs || 0) > (bestRow.thetaPoolLakhs || 0)) bestRow = r;
-      }
-      if ((bestRow.thetaPoolLakhs || 0) > 0) bestRow.isMaxTheta = true;
-    }
-
-    const pcr = Number((totalPutOI / Math.max(1, totalCallOI)).toFixed(2));
-    const bandRowsForRoll = fullRows.filter((r) => Math.abs(r.strike - spot) <= strikeStep * 8.5);
-    const rollingPoints = recordRollingBandPoint(
-      `kite:${symbol.toUpperCase()}`,
-      bandRowsForRoll.reduce((s, r) => s + r.callOI, 0),
-      bandRowsForRoll.reduce((s, r) => s + r.putOI, 0),
-      spot
-    );
-    const analytics = analyzeMarketFlow({
+    const payload = buildCanonicalOptionSnapshot({
+      source: 'kite',
       symbol: symbol.toUpperCase(),
-      spot,
-      prevClose,
-      lotSize,
-      strikeStep,
-      pcr,
-      totalCallOI,
-      totalPutOI,
-      fullRows,
-      intradayByStrike,
-      rollingPoints,
-      spotCandles: chartData?.candles || [],
-    });
-
-    const payload = {
-      spot,
-      prevClose,
-      strikeStep,
-      lotSize,
       expiry,
+      spot,
+      prevClose,
       vix,
-      timestamp: spotQuote?.timestamp || new Date().toISOString(),
-      pcr,
-      totalCallOI,
-      totalPutOI,
-      maxPain,
-      fullStrikeCount: fullRows.length,
-      totalStrikesInCatalog: strikes.length,
-      optionChain: displayedRows,
-      analytics,
-    };
+      lotSize,
+      strikeStep,
+      rawRows,
+      intradayByStrike,
+      spotCandles: chartData?.candles || [],
+      strikeCount,
+      extra: {
+        timestamp: spotQuote?.timestamp || new Date().toISOString(),
+        totalStrikesInCatalog: strikes.length,
+      },
+    });
     this.setCached(key, payload);
     return payload;
   }
